@@ -38,7 +38,7 @@ scrcpy --no-window-aspect-ratio-lock
 
 To maintain the device aspect ratio (when using `--no-window-aspect-ratio-lock`
 or in fullscreen mode), padding is added around the device. By default, it is
-dark gray (`#222`).
+black (`#000`).
 
 This can be changed:
 
