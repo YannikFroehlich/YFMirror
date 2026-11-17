@@ -2,6 +2,9 @@
 // Polls "adb devices" every 2 seconds and lists connected devices.
 // Double-click a device (or press Start) to mirror it.
 //
+// It must only use APIs of .NET Framework 4: mcs compiles against Mono's
+// libraries, which have more overloads, so a mismatch only fails at runtime.
+//
 // Build: mcs (or csc) -target:winexe -win32icon:icon.ico
 //        -r:System.Windows.Forms.dll -r:System.Drawing.dll
 //        -out:scrcpy-gui.exe scrcpy-gui.cs
@@ -86,7 +89,9 @@ class ScrcpyGui : Form {
         }
 
         var devices = new List<Device>();
-        foreach (string line in output.Split('\n')) {
+        // Explicit char[]: mcs would otherwise bind Split(char, StringSplitOptions),
+        // which Mono has but .NET Framework does not (MissingMethodException at runtime)
+        foreach (string line in output.Split(new[] { '\n' })) {
             Match m = DeviceLine.Match(line.Trim());
             if (!m.Success) continue;
             string serial = m.Groups[1].Value, state = m.Groups[2].Value;
