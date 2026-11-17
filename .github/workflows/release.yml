@@ -159,7 +159,8 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y meson ninja-build nasm \
-             mingw-w64 mingw-w64-tools libz-mingw-w64-dev
+             mingw-w64 mingw-w64-tools libz-mingw-w64-dev \
+             mono-mcs libmono-system-windows-forms4.0-cil
 
       - name: Build
         run: release/build_windows.sh 32
@@ -188,7 +189,8 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y meson ninja-build nasm \
-             mingw-w64 mingw-w64-tools libz-mingw-w64-dev
+             mingw-w64 mingw-w64-tools libz-mingw-w64-dev \
+             mono-mcs libmono-system-windows-forms4.0-cil
 
       - name: Build
         run: release/build_windows.sh 64

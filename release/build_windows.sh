@@ -49,8 +49,9 @@ ninja -C "$WINXX_BUILD_DIR"
 mkdir -p "$WINXX_BUILD_DIR/dist"
 cp "$WINXX_BUILD_DIR"/app/scrcpy.exe "$WINXX_BUILD_DIR/dist/"
 cp app/data/scrcpy-noconsole.vbs "$WINXX_BUILD_DIR/dist/"
-cp app/data/scrcpy-gui.vbs "$WINXX_BUILD_DIR/dist/"
-cp app/data/scrcpy-gui.ps1 "$WINXX_BUILD_DIR/dist/"
+mcs -target:winexe -win32icon:app/data/icon.ico \
+    -r:System.Windows.Forms.dll -r:System.Drawing.dll \
+    -out:"$WINXX_BUILD_DIR/dist/scrcpy-gui.exe" app/data/scrcpy-gui.cs
 cp app/data/scrcpy.png "$WINXX_BUILD_DIR/dist/"
 cp app/data/disconnected.png "$WINXX_BUILD_DIR/dist/"
 cp app/data/open_a_terminal_here.bat "$WINXX_BUILD_DIR/dist/"
