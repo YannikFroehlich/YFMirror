@@ -25,6 +25,9 @@ _<kbd>[Super]</kbd> is typically the <kbd>Windows</kbd> or <kbd>Cmd</kbd> key._
  | ------------------------------------------- |:-----------------------------
  | Quit                                        | <kbd>MOD</kbd>+<kbd>q</kbd>
  | Switch fullscreen mode                      | <kbd>MOD</kbd>+<kbd>f</kbd> \| <kbd>F11</kbd>
+ | Cycle render-fit mode (letterbox/cover/stretched) | <kbd>MOD</kbd>+<kbd>a</kbd>
+ | Zoom display in / out                       | <kbd>Ctrl</kbd>/<kbd>MOD</kbd>+_Mouse wheel_ \| <kbd>MOD</kbd>+<kbd>+</kbd>/<kbd>-</kbd>
+ | Reset display zoom (100%)                   | <kbd>MOD</kbd>+<kbd>0</kbd>
  | Rotate display left                         | <kbd>MOD</kbd>+<kbd>←</kbd> _(left)_
  | Rotate display right                        | <kbd>MOD</kbd>+<kbd>→</kbd> _(right)_
  | Flip display horizontally                   | <kbd>MOD</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> _(left)_ \| <kbd>MOD</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> _(right)_

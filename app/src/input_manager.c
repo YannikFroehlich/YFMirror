@@ -510,6 +510,30 @@ sc_input_manager_process_key(struct sc_input_manager *im,
                     sc_screen_toggle_fullscreen(im->screen);
                 }
                 return;
+            case SDLK_A:
+                if (video && !shift && !repeat && down) {
+                    sc_screen_cycle_render_fit(im->screen);
+                }
+                return;
+            case SDLK_PLUS:
+            case SDLK_EQUALS:
+            case SDLK_KP_PLUS:
+                if (video && down) {
+                    sc_screen_adjust_zoom(im->screen, 0.1f);
+                }
+                return;
+            case SDLK_MINUS:
+            case SDLK_KP_MINUS:
+                if (video && down) {
+                    sc_screen_adjust_zoom(im->screen, -0.1f);
+                }
+                return;
+            case SDLK_0:
+            case SDLK_KP_0:
+                if (video && !shift && !repeat && down) {
+                    sc_screen_reset_zoom(im->screen);
+                }
+                return;
             case SDLK_W:
                 if (video && !shift && !repeat && down) {
                     sc_screen_resize_to_fit(im->screen);
@@ -1011,6 +1035,17 @@ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
 static void
 sc_input_manager_process_mouse_wheel(struct sc_input_manager *im,
                                      const SDL_MouseWheelEvent *event) {
+    SDL_Keymod keymod = SDL_GetModState();
+    bool zoom_mod = sc_shortcut_mods_is_shortcut_mod(im->sdl_shortcut_mods,
+                                                     keymod)
+                 || (keymod & SDL_KMOD_CTRL);
+    if (zoom_mod && im->screen->video && !im->disconnected) {
+        if (event->y != 0) {
+            sc_screen_adjust_zoom(im->screen, event->y * 0.05f);
+        }
+        return;
+    }
+
     if (im->camera || !im->kp || im->screen->paused || im->disconnected) {
         return;
     }

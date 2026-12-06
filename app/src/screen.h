@@ -75,6 +75,7 @@ struct sc_screen {
 #endif
 
     enum sc_render_fit render_fit;
+    float zoom; // display zoom factor (>= 1.0f)
 
     struct sc_size frame_size;
     struct sc_size content_size; // rotated frame_size
@@ -173,6 +174,18 @@ sc_screen_hide_window(struct sc_screen *screen);
 // toggle the fullscreen mode
 void
 sc_screen_toggle_fullscreen(struct sc_screen *screen);
+
+// adjust the display zoom factor by delta
+void
+sc_screen_adjust_zoom(struct sc_screen *screen, float delta);
+
+// reset the display zoom factor to 1.0
+void
+sc_screen_reset_zoom(struct sc_screen *screen);
+
+// cycle render-fit mode (letterbox -> cover -> stretched -> letterbox)
+void
+sc_screen_cycle_render_fit(struct sc_screen *screen);
 
 // resize window to optimal size (remove black borders)
 void

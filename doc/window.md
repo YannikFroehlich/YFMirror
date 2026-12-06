@@ -103,11 +103,14 @@ the window as best as possible while preserving the aspect ratio.
 For [flex displays], the display is continuously resized to match the window, so
 render fit is _unscaled_: the content is rendered without scaling.
 
-It is also possible to _stretch_ the content to fit the window without
-preserving the aspect ratio (`--render-fit=stretched`).
+It is also possible to _cover_ the window (fill without black bars while
+preserving the aspect ratio by cropping overhanging edges, `--render-fit=cover`)
+or _stretch_ the content without preserving the aspect ratio
+(`--render-fit=stretched`).
 
 ```bash
 scrcpy --render-fit=letterbox  # default
+scrcpy --render-fit=cover      # fill without black bars (proportional zoom)
 scrcpy --render-fit=unscaled   # default for flex displays
 scrcpy --render-fit=stretched
 ```

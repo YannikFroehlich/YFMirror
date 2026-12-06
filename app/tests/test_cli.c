@@ -67,12 +67,14 @@ static void test_options(void) {
         "--window-width", "600",
         "--window-height", "0",
         "--window-borderless",
+        "--render-fit", "cover",
     };
 
     bool ok = scrcpy_parse_args(&args, ARRAY_LEN(argv), argv);
     assert(ok);
 
     const struct scrcpy_options *opts = &args.opts;
+    assert(opts->render_fit == SC_RENDER_FIT_COVER);
     assert(opts->always_on_top);
     assert(opts->video_bit_rate == 5000000);
     assert(!strcmp(opts->crop, "100:200:300:400"));

@@ -11,6 +11,8 @@
 #include "util/sdl.h"
 
 #define DISPLAY_MARGINS 96
+#define SC_SCREEN_ZOOM_MIN 1.0f
+#define SC_SCREEN_ZOOM_MAX 4.0f
 
 #define DOWNCAST(SINK) container_of(SINK, struct sc_screen, frame_sink)
 
@@ -166,7 +168,7 @@ sc_screen_is_relative_mode(struct sc_screen *screen) {
 static void
 compute_content_rect(struct sc_size window_size, struct sc_size content_size,
                      bool is_icon, enum sc_render_fit render_fit,
-                     SDL_FRect *rect) {
+                     float zoom, SDL_FRect *rect) {
     if (is_icon) {
         if (content_size.width <= window_size.width
                 && content_size.height <= window_size.height) {
@@ -185,27 +187,30 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
         rect->y = MAX(0, y);
         rect->w = content_size.width;
         rect->h = content_size.height;
-        return;
+        goto apply_zoom;
     } else if (render_fit == SC_RENDER_FIT_STRETCHED) {
         rect->x = 0;
         rect->y = 0;
         rect->w = window_size.width;
         rect->h = window_size.height;
-        return;
+        goto apply_zoom;
     }
 
-    assert(is_icon || render_fit == SC_RENDER_FIT_LETTERBOX);
+    assert(is_icon || render_fit == SC_RENDER_FIT_LETTERBOX
+                   || render_fit == SC_RENDER_FIT_COVER);
 
     if (is_optimal_size(window_size, content_size)) {
         rect->x = 0;
         rect->y = 0;
         rect->w = window_size.width;
         rect->h = window_size.height;
-        return;
+        goto apply_zoom;
     }
 
-    bool keep_width = (uint32_t) content_size.width * window_size.height
-                    > (uint32_t) content_size.height * window_size.width;
+    bool cover = !is_icon && render_fit == SC_RENDER_FIT_COVER;
+    uint64_t cw_wh = (uint64_t) content_size.width * window_size.height;
+    uint64_t ch_ww = (uint64_t) content_size.height * window_size.width;
+    bool keep_width = cover ? (cw_wh < ch_ww) : (cw_wh > ch_ww);
     if (keep_width) {
         rect->x = 0;
         rect->w = window_size.width;
@@ -219,6 +224,16 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
                                              / content_size.height;
         rect->x = (window_size.width - rect->w) / 2.f;
     }
+
+apply_zoom:
+    if (!is_icon && zoom > SC_SCREEN_ZOOM_MIN) {
+        float cx = rect->x + rect->w / 2.f;
+        float cy = rect->y + rect->h / 2.f;
+        rect->w *= zoom;
+        rect->h *= zoom;
+        rect->x = cx - rect->w / 2.f;
+        rect->y = cy - rect->h / 2.f;
+    }
 }
 
 static void
@@ -228,7 +243,7 @@ sc_screen_update_content_rect(struct sc_screen *screen) {
 
     struct sc_size window_size = sc_sdl_get_window_size(screen->window);
     compute_content_rect(window_size, screen->content_size, is_icon,
-                         screen->render_fit, &screen->rect);
+                         screen->render_fit, screen->zoom, &screen->rect);
 }
 
 // render the texture to the renderer
@@ -497,6 +512,7 @@ sc_screen_init(struct sc_screen *screen,
     screen->camera = params->camera;
     screen->window_aspect_ratio_lock = params->window_aspect_ratio_lock;
     screen->render_fit = params->render_fit;
+    screen->zoom = SC_SCREEN_ZOOM_MIN;
     screen->flex_display = params->flex_display;
 
     screen->bg.r = (params->background_color >> 16) & 0xFF;
@@ -1031,6 +1047,80 @@ sc_screen_toggle_fullscreen(struct sc_screen *screen) {
     LOGD("Requested %s mode", req_fullscreen ? "fullscreen" : "windowed");
 }
 
+static const char *
+render_fit_name(enum sc_render_fit render_fit) {
+    switch (render_fit) {
+        case SC_RENDER_FIT_LETTERBOX:
+            return "letterbox";
+        case SC_RENDER_FIT_COVER:
+            return "cover";
+        case SC_RENDER_FIT_STRETCHED:
+            return "stretched";
+        case SC_RENDER_FIT_UNSCALED:
+            return "unscaled";
+        default:
+            return "auto";
+    }
+}
+
+void
+sc_screen_adjust_zoom(struct sc_screen *screen, float delta) {
+    assert(screen->video);
+
+    float next = screen->zoom + delta;
+    if (next < SC_SCREEN_ZOOM_MIN) {
+        next = SC_SCREEN_ZOOM_MIN;
+    } else if (next > SC_SCREEN_ZOOM_MAX) {
+        next = SC_SCREEN_ZOOM_MAX;
+    }
+    if (next == screen->zoom) {
+        return;
+    }
+
+    screen->zoom = next;
+    LOGI("Display zoom: %.0f%%", screen->zoom * 100.f);
+    if (screen->window_shown) {
+        sc_screen_render(screen, true);
+    }
+}
+
+void
+sc_screen_reset_zoom(struct sc_screen *screen) {
+    assert(screen->video);
+
+    if (screen->zoom == SC_SCREEN_ZOOM_MIN) {
+        return;
+    }
+
+    screen->zoom = SC_SCREEN_ZOOM_MIN;
+    LOGI("Display zoom reset (100%%)");
+    if (screen->window_shown) {
+        sc_screen_render(screen, true);
+    }
+}
+
+void
+sc_screen_cycle_render_fit(struct sc_screen *screen) {
+    assert(screen->video);
+
+    switch (screen->render_fit) {
+        case SC_RENDER_FIT_LETTERBOX:
+            screen->render_fit = SC_RENDER_FIT_COVER;
+            break;
+        case SC_RENDER_FIT_COVER:
+            screen->render_fit = SC_RENDER_FIT_STRETCHED;
+            break;
+        default:
+            screen->render_fit = SC_RENDER_FIT_LETTERBOX;
+            break;
+    }
+    screen->zoom = SC_SCREEN_ZOOM_MIN;
+    LOGI("Render fit mode: %s", render_fit_name(screen->render_fit));
+    if (screen->window_shown) {
+        sc_screen_render(screen, true);
+    }
+}
+
 void
 sc_screen_resize_to_fit(struct sc_screen *screen) {
     assert(screen->video);
@@ -1039,7 +1129,8 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
         return;
     }
 
-    if (screen->render_fit == SC_RENDER_FIT_STRETCHED) {
+    if (screen->render_fit == SC_RENDER_FIT_STRETCHED
+            || screen->render_fit == SC_RENDER_FIT_COVER) {
         // nothing to do
         return;
     }

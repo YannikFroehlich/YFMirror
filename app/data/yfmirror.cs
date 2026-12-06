@@ -50,6 +50,7 @@ namespace YFMirror
         public static readonly Color DangerSoft = Color.FromArgb(0x2a, 0x1b, 0x26);
         public static readonly Color Warning = Color.FromArgb(0xfb, 0xbf, 0x24);
         public static readonly Color Success = Color.FromArgb(0x4a, 0xde, 0x80);
+        public static readonly Color Track = Color.FromArgb(0x2a, 0x37, 0x4d);
         public static readonly Color BannerBg = Color.FromArgb(0x13, 0x28, 0x3f);
 
         private static float dpiScale = 1f;
@@ -240,6 +241,7 @@ namespace YFMirror
             Label heading = new Label
             {
                 AutoSize = true,
+                UseMnemonic = false,
                 Font = new Font("Segoe UI Semibold", 12f),
                 ForeColor = Theme.Text,
                 Text = title,
@@ -253,7 +255,7 @@ namespace YFMirror
 
             foreach (Control control in Controls)
             {
-                if (!(control is PillButton))
+                if (!(control is PillButton) && !(control is ChoicePill))
                 {
                     control.BackColor = cardBack;
                 }
@@ -374,6 +376,280 @@ namespace YFMirror
                     textColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
+        }
+    }
+
+    // Auswahl-Pille fuer den Anzeigemodus (wie aktive Navigation/Filter im YFRemote-Stil).
+    internal sealed class ChoicePill : Button
+    {
+        private bool selected;
+        private bool hovered;
+
+        public ChoicePill(string text, Action action)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Text = text;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Cursor = Cursors.Hand;
+            Font = new Font("Segoe UI Semibold", 9.5f);
+            Margin = Theme.Pad(0, 0, 8, 8);
+            if (action != null)
+            {
+                Click += delegate { action(); };
+            }
+        }
+
+        public bool Selected
+        {
+            get { return selected; }
+            set { if (selected != value) { selected = value; Invalidate(); } }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            Size textSize = TextRenderer.MeasureText(Text, Font);
+            return new Size(textSize.Width + Theme.Px(28), textSize.Height + Theme.Px(14));
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF bounds = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Theme.RoundedRectangle(bounds, bounds.Height / 2f))
+            {
+                Color fillColor = selected
+                    ? Color.FromArgb(44, Theme.Accent)
+                    : hovered ? Theme.Hover : Theme.Raised;
+                Color borderColor = selected
+                    ? Theme.Accent
+                    : hovered ? Color.FromArgb(80, Theme.Accent) : Theme.Line;
+                using (SolidBrush fill = new SolidBrush(fillColor))
+                using (Pen border = new Pen(borderColor, selected ? 1.5f : 1f))
+                {
+                    g.FillPath(fill, path);
+                    g.DrawPath(border, path);
+                }
+
+                TextRenderer.DrawText(
+                    g,
+                    Text,
+                    Font,
+                    ClientRectangle,
+                    selected ? Theme.Accent : Theme.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    // Schalter wie ToggleSwitch in YFRemote.Server/Tray/Theme.cs.
+    internal sealed class ToggleSwitch : CheckBox
+    {
+        private readonly string description;
+        private readonly Font titleFont = new Font("Segoe UI Semibold", 9.5f);
+
+        public ToggleSwitch(string title, string description)
+        {
+            this.description = description;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Text = title;
+            AutoSize = true;
+            Cursor = Cursors.Hand;
+            Margin = Theme.Pad(0, 0, 0, 12);
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            int textX = Theme.Px(52);
+            int width = (proposedSize.Width > 1 && proposedSize.Width < int.MaxValue / 2)
+                ? proposedSize.Width
+                : (Parent == null ? Theme.Px(560) : Math.Max(Theme.Px(220), Parent.DisplayRectangle.Width - Margin.Horizontal));
+            Size titleSize = TextRenderer.MeasureText(Text, titleFont);
+            Size hintSize = TextRenderer.MeasureText(
+                description,
+                Font,
+                new Size(Math.Max(Theme.Px(140), width - textX), int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            return new Size(textX + Math.Max(titleSize.Width, hintSize.Width), titleSize.Height + hintSize.Height + Theme.Px(4));
+        }
+
+        protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            RectangleF track = new RectangleF(0.5f, Theme.PxF(2f), Theme.PxF(38f), Theme.PxF(22f));
+            using (GraphicsPath path = Theme.RoundedRectangle(track, track.Height / 2f))
+            using (SolidBrush fill = new SolidBrush(!Enabled ? Theme.Inset : Checked ? Theme.AccentEnd : Theme.Track))
+            {
+                g.FillPath(fill, path);
+            }
+
+            float inset = Theme.PxF(3f);
+            float knobSize = track.Height - inset * 2f;
+            float knobX = Checked ? track.Right - inset - knobSize : track.X + inset;
+            using (SolidBrush knob = new SolidBrush(!Enabled ? Theme.Disabled : Checked ? Theme.OnAccent : Theme.Muted))
+            {
+                g.FillEllipse(knob, knobX, track.Y + inset, knobSize, knobSize);
+            }
+
+            int textX = Theme.Px(52);
+            int titleHeight = TextRenderer.MeasureText(Text, titleFont).Height;
+            TextRenderer.DrawText(g, Text, titleFont, new Point(textX, 0), Enabled ? Theme.Text : Theme.Disabled, TextFormatFlags.NoPrefix);
+            int descTop = titleHeight + Theme.Px(2);
+            TextRenderer.DrawText(
+                g,
+                description,
+                Font,
+                new Rectangle(textX, descTop, Math.Max(0, Width - textX), Math.Max(0, Height - descTop)),
+                Theme.Muted,
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                titleFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    internal enum DisplayMode
+    {
+        Letterbox,
+        Cover,
+        Stretched,
+        VirtualDisplay
+    }
+
+    internal sealed class MirrorSettings
+    {
+        public DisplayMode Mode = DisplayMode.Cover;
+        public bool StartFullscreen = false;
+
+        private static string SettingsFilePath()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "YFMirror");
+            return Path.Combine(dir, "settings.ini");
+        }
+
+        public static MirrorSettings Load()
+        {
+            MirrorSettings s = new MirrorSettings();
+            try
+            {
+                string path = SettingsFilePath();
+                if (!File.Exists(path)) return s;
+                string[] lines = File.ReadAllLines(path);
+                foreach (string raw in lines)
+                {
+                    string line = raw.Trim();
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                    string val = line.Substring(eq + 1).Trim().ToLowerInvariant();
+                    if (key == "display_mode")
+                    {
+                        if (val == "letterbox") s.Mode = DisplayMode.Letterbox;
+                        else if (val == "cover") s.Mode = DisplayMode.Cover;
+                        else if (val == "stretched") s.Mode = DisplayMode.Stretched;
+                        else if (val == "virtual") s.Mode = DisplayMode.VirtualDisplay;
+                    }
+                    else if (key == "fullscreen")
+                    {
+                        s.StartFullscreen = (val == "true" || val == "1");
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return s;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                string path = SettingsFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                string modeVal = Mode == DisplayMode.Letterbox ? "letterbox"
+                    : Mode == DisplayMode.Stretched ? "stretched"
+                    : Mode == DisplayMode.VirtualDisplay ? "virtual"
+                    : "cover";
+                File.WriteAllText(path,
+                    "display_mode=" + modeVal + "\r\n" +
+                    "fullscreen=" + (StartFullscreen ? "true" : "false") + "\r\n");
+            }
+            catch
+            {
+            }
+        }
+
+        public string ModeDisplayName()
+        {
+            if (Mode == DisplayMode.Letterbox) return "Einpassen";
+            if (Mode == DisplayMode.Cover) return "Ausfüllen (Zoom)";
+            if (Mode == DisplayMode.Stretched) return "Strecken";
+            return "Virtuelles Display";
+        }
+
+        public string ModeDescription()
+        {
+            if (Mode == DisplayMode.Letterbox)
+                return "Zeigt das komplette Handy-Bild unverzerrt. Je nach Seitenverhältnis entstehen schwarze Balken. Im Fenster jederzeit mit Strg+Mausrad oder Alt++ zoombar.";
+            if (Mode == DisplayMode.Cover)
+                return "Skaliert proportional hoch, bis das Fenster bzw. Vollbild komplett ohne schwarze Balken ausgefüllt ist (überstehende Kanten werden abgeschnitten, nichts wird verzerrt).";
+            if (Mode == DisplayMode.Stretched)
+                return "Füllt das Fenster immer zu 100 % ohne Balken und ohne Abschneiden, streckt dabei aber das Seitenverhältnis.";
+            return "Erstellt auf Android ein eigenes virtuelles Display genau in deiner PC-Fenster- oder Vollbildauflösung – komplett ohne Balken, ohne Verzerrung und ohne Abschneiden.";
+        }
+
+        public string SummaryText()
+        {
+            return "Anzeige: " + ModeDisplayName() + (StartFullscreen ? " · Vollbild" : " · Fenster");
+        }
+
+        public string BuildScrcpyArgs(AdbDevice device)
+        {
+            string safeTitle = device.DisplayName.Replace("\"", "");
+            string args = "-s \"" + device.Serial + "\" --window-title=\"YFMirror - " + safeTitle + "\"";
+            if (StartFullscreen)
+            {
+                args += " --fullscreen";
+            }
+
+            if (Mode == DisplayMode.Letterbox)
+            {
+                args += " --render-fit=letterbox";
+            }
+            else if (Mode == DisplayMode.Cover)
+            {
+                args += " --render-fit=cover --no-window-aspect-ratio-lock";
+            }
+            else if (Mode == DisplayMode.Stretched)
+            {
+                args += " --render-fit=stretched --no-window-aspect-ratio-lock";
+            }
+            else
+            {
+                args += " --new-display --flex-display --keep-active";
+            }
+            return args;
         }
     }
 
@@ -901,6 +1177,7 @@ namespace YFMirror
     internal sealed class MainForm : Form
     {
         private const string DevicesPageId = "devices";
+        private const string SettingsPageId = "settings";
         private const string UpdatesPageId = "updates";
         private const string AddressPlaceholder = "IP-Adresse:Port, z. B. 192.168.0.24:5555";
 
@@ -909,10 +1186,12 @@ namespace YFMirror
         private static readonly Regex ModelRegex = new Regex(@"model:(\S+)");
 
         private readonly string currentVersion;
+        private readonly MirrorSettings settings;
         private readonly List<NavPage> pages = new List<NavPage>();
 
         // Sidebar
         private readonly NavButton devicesNavButton;
+        private readonly NavButton settingsNavButton;
         private readonly NavButton updatesNavButton;
         private readonly Label sidebarStatusLabel;
         private readonly Label sidebarCountLabel;
@@ -923,10 +1202,19 @@ namespace YFMirror
         private readonly TileFlow deviceTiles;
         private readonly Label devicesEmptyLabel;
         private readonly Label actionErrorLabel;
+        private readonly Label activeModeSummaryLabel;
         private readonly PillButton refreshButton;
         private readonly TextBox wifiAddressBox;
         private readonly PillButton wifiConnectButton;
         private readonly Label wifiStatusLabel;
+
+        // Settings page
+        private readonly ToggleSwitch fullscreenSwitch;
+        private readonly ChoicePill modeLetterboxButton;
+        private readonly ChoicePill modeCoverButton;
+        private readonly ChoicePill modeStretchedButton;
+        private readonly ChoicePill modeVirtualButton;
+        private readonly Label modeDescriptionLabel;
 
         // Updates page
         private readonly Label updateStatusLabel;
@@ -955,6 +1243,7 @@ namespace YFMirror
         public MainForm()
         {
             currentVersion = UpdateChecker.GetCurrentVersion();
+            settings = MirrorSettings.Load();
             Theme.InitDpi(this);
 
             Text = "YFMirror";
@@ -1040,7 +1329,10 @@ namespace YFMirror
             actionErrorLabel = Theme.Hint("", 640);
             actionErrorLabel.ForeColor = Theme.Danger;
             actionErrorLabel.Visible = false;
+            activeModeSummaryLabel = Theme.Hint(settings.SummaryText(), 640);
+            activeModeSummaryLabel.Margin = Theme.Pad(0, 4, 0, 8);
             refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, PollDevicesAsync);
+            PillButton openDisplaySettingsButton = new PillButton("Anzeige anpassen...", ButtonKind.Secondary, delegate { ShowPage(SettingsPageId); });
 
             // WLAN-Verbindungszeile im YFRemote-Stil
             wifiAddressBox = new TextBox
@@ -1136,14 +1428,63 @@ namespace YFMirror
                     devicesEmptyLabel,
                     deviceTiles,
                     actionErrorLabel,
-                    Theme.Row(refreshButton)),
+                    activeModeSummaryLabel,
+                    Theme.Row(refreshButton, openDisplaySettingsButton)),
                 new Card(
                     "Per WLAN verbinden",
                     Theme.Hint("Adresse eines Geräts mit aktiviertem WLAN-Debugging eingeben (IP:Port).", 640),
                     wifiRow,
                     wifiStatusLabel));
 
-            // --- Seite 2: Updates ---
+            // --- Seite 2: Einstellungen ---
+            fullscreenSwitch = new ToggleSwitch(
+                "Im Vollbild starten",
+                "Öffnet die Spiegelung direkt im Vollbild. Umschalten jederzeit mit F11 oder Alt+F.")
+            {
+                Checked = settings.StartFullscreen
+            };
+            fullscreenSwitch.Click += delegate
+            {
+                settings.StartFullscreen = fullscreenSwitch.Checked;
+                settings.Save();
+                RefreshSettingsUi();
+            };
+
+            Label modeHeading = new Label
+            {
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 9.5f),
+                ForeColor = Theme.Text,
+                Text = "Anzeigemodus (gegen schwarze Balken)",
+                Margin = Theme.Pad(0, 4, 0, 8)
+            };
+
+            modeLetterboxButton = new ChoicePill("Einpassen", delegate { SelectDisplayMode(DisplayMode.Letterbox); });
+            modeCoverButton = new ChoicePill("Ausfüllen (Zoom)", delegate { SelectDisplayMode(DisplayMode.Cover); });
+            modeStretchedButton = new ChoicePill("Strecken", delegate { SelectDisplayMode(DisplayMode.Stretched); });
+            modeVirtualButton = new ChoicePill("Virtuelles Display", delegate { SelectDisplayMode(DisplayMode.VirtualDisplay); });
+            modeDescriptionLabel = Theme.Hint("", 640);
+            modeDescriptionLabel.Margin = Theme.Pad(0, 2, 0, 4);
+
+            Panel settingsPage = CreatePage(
+                "Einstellungen",
+                "Vollbild, Anzeigemodus gegen schwarze Balken und Tastenkürzel im Spiegelungsfenster.",
+                new Card(
+                    "Anzeige & Vollbild",
+                    fullscreenSwitch,
+                    modeHeading,
+                    Theme.Row(modeCoverButton, modeLetterboxButton, modeStretchedButton, modeVirtualButton),
+                    modeDescriptionLabel),
+                new Card(
+                    "Tastenkürzel im Spiegelungsfenster",
+                    Theme.Hint(
+                        "F11  oder  Alt + F  –  Vollbild umschalten\r\n" +
+                        "Strg + Mausrad  oder  Alt + + / -  –  Live zoomen (100 % bis 400 %)\r\n" +
+                        "Alt + 0  –  Zoom zurücksetzen (100 %)\r\n" +
+                        "Alt + A  –  Anzeigemodus wechseln (Einpassen → Ausfüllen → Strecken)",
+                        640)));
+
+            // --- Seite 3: Updates ---
             updateStatusLabel = new Label
             {
                 AutoSize = true,
@@ -1178,6 +1519,7 @@ namespace YFMirror
             // --- Content + Navigation zusammenbauen ---
             Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
             devicesNavButton = AddPage(content, DevicesPageId, "Geräte", "\uE8EA", devicesPage);
+            settingsNavButton = AddPage(content, SettingsPageId, "Einstellungen", "\uE713", settingsPage);
             updatesNavButton = AddPage(content, UpdatesPageId, "Updates", "\uE895", updatesPage);
 
             TableLayoutPanel navigation = new TableLayoutPanel
@@ -1196,12 +1538,13 @@ namespace YFMirror
             Theme.AddRows(navigation,
                 brand,
                 devicesNavButton,
+                settingsNavButton,
                 updatesNavButton,
                 spacer,
                 sidebarStatusLabel,
                 sidebarCountLabel,
                 sidebarHint);
-            navigation.RowStyles[3] = new RowStyle(SizeType.Percent, 100f);
+            navigation.RowStyles[4] = new RowStyle(SizeType.Percent, 100f);
 
             Panel sidebar = new Panel
             {
@@ -1221,6 +1564,7 @@ namespace YFMirror
             autoUpdateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
             autoUpdateTimer.Tick += delegate { CheckUpdatesAsync(); };
 
+            RefreshSettingsUi();
             ShowPage(DevicesPageId);
             ActiveControl = devicesNavButton;
 
@@ -1467,6 +1811,24 @@ namespace YFMirror
             }
         }
 
+        private void SelectDisplayMode(DisplayMode mode)
+        {
+            settings.Mode = mode;
+            settings.Save();
+            RefreshSettingsUi();
+        }
+
+        private void RefreshSettingsUi()
+        {
+            fullscreenSwitch.Checked = settings.StartFullscreen;
+            modeLetterboxButton.Selected = settings.Mode == DisplayMode.Letterbox;
+            modeCoverButton.Selected = settings.Mode == DisplayMode.Cover;
+            modeStretchedButton.Selected = settings.Mode == DisplayMode.Stretched;
+            modeVirtualButton.Selected = settings.Mode == DisplayMode.VirtualDisplay;
+            modeDescriptionLabel.Text = settings.ModeDescription();
+            activeModeSummaryLabel.Text = settings.SummaryText();
+        }
+
         private void StartMirror(AdbDevice device)
         {
             actionErrorLabel.Visible = false;
@@ -1479,8 +1841,7 @@ namespace YFMirror
 
             try
             {
-                string safeTitle = device.DisplayName.Replace("\"", "");
-                string args = "-s \"" + device.Serial + "\" --window-title=\"YFMirror - " + safeTitle + "\"";
+                string args = settings.BuildScrcpyArgs(device);
                 Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
                 {
                     UseShellExecute = false,
