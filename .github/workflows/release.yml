@@ -1,4 +1,4 @@
-name: Build
+name: YFMirror Build
 
 on:
   push:
@@ -535,7 +535,7 @@ jobs:
       - name: Upload release artifact
         uses: actions/upload-artifact@v7
         with:
-          name: scrcpy-release-${{ env.VERSION }}
+          name: YFMirror-release-${{ env.VERSION }}
           path: release/output
 
       - name: Publish GitHub release
@@ -548,6 +548,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" release/output/* \
               --verify-tag \
-              --title "$GITHUB_REF_NAME" \
+              --title "YFMirror $GITHUB_REF_NAME" \
               --generate-notes
           fi

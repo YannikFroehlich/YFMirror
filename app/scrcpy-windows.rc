@@ -8,11 +8,11 @@ BEGIN
   BEGIN
     BLOCK "040904E4"
     BEGIN
-      VALUE "FileDescription", "Display and control your Android device"
+      VALUE "FileDescription", "YFMirror - Display and control your Android device"
       VALUE "InternalName", "scrcpy"
       VALUE "LegalCopyright", "Romain Vimont, Genymobile"
       VALUE "OriginalFilename", "scrcpy.exe"
-      VALUE "ProductName", "scrcpy"
+      VALUE "ProductName", "YFMirror"
       VALUE "ProductVersion", "4.1"
     END
   END
