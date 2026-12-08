@@ -848,6 +848,206 @@ namespace YFMirror
 
             return sb.ToString();
         }
+
+        public string BuildAppLaunchArgs(AdbDevice device, string packageName, string appName, bool forceStop)
+        {
+            string safeTitle = (string.IsNullOrEmpty(appName) ? packageName : appName).Replace("\"", "");
+            string safePkg = packageName.Replace("\"", "").Trim();
+            StringBuilder sb = new StringBuilder();
+            sb.Append("-s \"").Append(device.Serial).Append("\" --window-title=\"YFMirror - ").Append(safeTitle).Append("\"");
+            sb.Append(" --new-display --flex-display --keep-active");
+            sb.Append(" --start-app=\"").Append(forceStop ? "+" : "").Append(safePkg).Append("\"");
+
+            if (StartFullscreen) sb.Append(" --fullscreen");
+            if (AlwaysOnTop) sb.Append(" --always-on-top");
+            if (Borderless) sb.Append(" --window-borderless");
+
+            if (MaxFps > 0) sb.Append(" --max-fps=").Append(MaxFps);
+            if (BitrateMbps > 0) sb.Append(" --video-bit-rate=").Append(BitrateMbps).Append("M");
+            if (Codec == VideoCodec.H265) sb.Append(" --video-codec=h265");
+            else if (Codec == VideoCodec.Av1) sb.Append(" --video-codec=av1");
+
+            if (Audio == AudioMode.Off) sb.Append(" --no-audio");
+            else if (Audio == AudioMode.Duplicate) sb.Append(" --audio-source=playback --audio-dup");
+            else if (Audio == AudioMode.Mic) sb.Append(" --audio-source=mic");
+
+            if (StayAwake) sb.Append(" --stay-awake");
+            if (UhidKeyboard) sb.Append(" --keyboard=uhid");
+
+            return sb.ToString();
+        }
+
+        public string BuildCameraArgs(AdbDevice device, string facing, int cameraFps, bool includeMic)
+        {
+            string safeTitle = device.DisplayName.Replace("\"", "");
+            string safeFacing = (facing == "front" || facing == "external") ? facing : "back";
+            StringBuilder sb = new StringBuilder();
+            sb.Append("-s \"").Append(device.Serial).Append("\" --window-title=\"YFMirror Kamera - ").Append(safeTitle).Append("\"");
+            sb.Append(" --video-source=camera --camera-facing=").Append(safeFacing);
+
+            if (cameraFps > 0) sb.Append(" --camera-fps=").Append(cameraFps);
+            if (StartFullscreen) sb.Append(" --fullscreen");
+            if (AlwaysOnTop) sb.Append(" --always-on-top");
+            if (Borderless) sb.Append(" --window-borderless");
+
+            if (Mode == DisplayMode.Letterbox) sb.Append(" --render-fit=letterbox");
+            else if (Mode == DisplayMode.Stretched) sb.Append(" --render-fit=stretched --no-window-aspect-ratio-lock");
+            else sb.Append(" --render-fit=cover --no-window-aspect-ratio-lock");
+
+            if (BitrateMbps > 0) sb.Append(" --video-bit-rate=").Append(BitrateMbps).Append("M");
+            if (Codec == VideoCodec.H265) sb.Append(" --video-codec=h265");
+            else if (Codec == VideoCodec.Av1) sb.Append(" --video-codec=av1");
+
+            if (includeMic) sb.Append(" --audio-source=mic");
+            else sb.Append(" --no-audio");
+
+            return sb.ToString();
+        }
+    }
+
+    internal sealed class WifiEntry
+    {
+        public string Address;
+        public string Name;
+    }
+
+    internal sealed class DeviceAppEntry
+    {
+        public string PackageName;
+        public string Name;
+        public bool IsSystem;
+    }
+
+    internal sealed class MdnsEntry
+    {
+        public string ServiceName;
+        public string Type;
+        public string Address;
+
+        public bool IsPairing
+        {
+            get { return Type != null && Type.IndexOf("pairing", StringComparison.OrdinalIgnoreCase) >= 0; }
+        }
+    }
+
+    internal static class AdbHelpers
+    {
+        private static readonly Regex RouteSrcRegex = new Regex(@"\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b");
+        private static readonly Regex InetAddrRegex = new Regex(@"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/");
+        private static readonly Regex MdnsLineRegex = new Regex(@"^(\S+)\s+(_adb-tls-(?:connect|pairing)\._tcp\.?)\s+(\S+:\d+)\s*$");
+        private static readonly Regex PkgRegex = new Regex(@"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$");
+
+        public static string ParseWifiIp(string output)
+        {
+            if (string.IsNullOrEmpty(output)) return null;
+            string[] lines = output.Split(new char[] { '\n' });
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                Match m = RouteSrcRegex.Match(line);
+                if (m.Success)
+                {
+                    string ip = m.Groups[1].Value;
+                    if (!ip.StartsWith("127.")) return ip;
+                }
+            }
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                Match m = InetAddrRegex.Match(line);
+                if (m.Success)
+                {
+                    string ip = m.Groups[1].Value;
+                    if (!ip.StartsWith("127.")) return ip;
+                }
+            }
+            return null;
+        }
+
+        public static List<MdnsEntry> ParseMdnsServices(string output)
+        {
+            List<MdnsEntry> result = new List<MdnsEntry>();
+            if (string.IsNullOrEmpty(output)) return result;
+            string[] lines = output.Split(new char[] { '\n' });
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                Match m = MdnsLineRegex.Match(line);
+                if (!m.Success) continue;
+                result.Add(new MdnsEntry
+                {
+                    ServiceName = m.Groups[1].Value,
+                    Type = m.Groups[2].Value,
+                    Address = m.Groups[3].Value
+                });
+            }
+            return result;
+        }
+
+        // Parst die Ausgabe von "scrcpy --list-apps" (inkl. umgebrochener Namen >= 30 Zeichen).
+        public static List<DeviceAppEntry> ParseScrcpyAppList(string output)
+        {
+            List<DeviceAppEntry> result = new List<DeviceAppEntry>();
+            if (string.IsNullOrEmpty(output)) return result;
+
+            string[] lines = output.Split(new char[] { '\n' });
+            string pendingName = null;
+            bool pendingSystem = false;
+
+            foreach (string raw in lines)
+            {
+                string trimmed = raw.TrimEnd('\r');
+                if (string.IsNullOrEmpty(trimmed.Trim())) continue;
+
+                // Umgebrochene Folgezeile mit reinem Paketnamen
+                if (pendingName != null)
+                {
+                    string pkgCandidate = trimmed.Trim();
+                    if (PkgRegex.IsMatch(pkgCandidate))
+                    {
+                        result.Add(new DeviceAppEntry
+                        {
+                            Name = pendingName,
+                            PackageName = pkgCandidate,
+                            IsSystem = pendingSystem
+                        });
+                        pendingName = null;
+                        continue;
+                    }
+                    pendingName = null;
+                }
+
+                string lead = trimmed.TrimStart();
+                if (!lead.StartsWith("* ") && !lead.StartsWith("- ")) continue;
+
+                bool isSystem = lead.StartsWith("* ");
+                string rest = lead.Substring(2).Trim();
+                if (rest.Length == 0) continue;
+
+                // Trennung zwischen App-Name und Paketname: mindestens 1 Leerzeichen vor gueltigem Paketnamen am Ende
+                int lastSpace = rest.LastIndexOf(' ');
+                if (lastSpace > 0)
+                {
+                    string maybePkg = rest.Substring(lastSpace + 1).Trim();
+                    string maybeName = rest.Substring(0, lastSpace).Trim();
+                    if (maybeName.Length > 0 && PkgRegex.IsMatch(maybePkg))
+                    {
+                        result.Add(new DeviceAppEntry
+                        {
+                            Name = maybeName,
+                            PackageName = maybePkg,
+                            IsSystem = isSystem
+                        });
+                        continue;
+                    }
+                }
+
+                // Langer Name (>= 30 Zeichen) -> Paketname folgt in der naechsten Zeile
+                pendingName = rest;
+                pendingSystem = isSystem;
+            }
+            return result;
+        }
     }
 
     internal sealed class AppSettings
@@ -855,6 +1055,8 @@ namespace YFMirror
         public MirrorProfile DefaultProfile = new MirrorProfile();
         public Dictionary<string, MirrorProfile> DeviceProfiles = new Dictionary<string, MirrorProfile>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, string> DeviceNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public List<WifiEntry> RecentWifi = new List<WifiEntry>();
+        public List<DeviceAppEntry> PinnedApps = new List<DeviceAppEntry>();
 
         // System-Tray & Automatik
         public bool MinimizeToTray = true;
@@ -917,6 +1119,18 @@ namespace YFMirror
                         currentProfile = null;
                         currentDeviceSerial = null;
                     }
+                    else if (lower == "wifi")
+                    {
+                        section = "wifi";
+                        currentProfile = null;
+                        currentDeviceSerial = null;
+                    }
+                    else if (lower == "apps")
+                    {
+                        section = "apps";
+                        currentProfile = null;
+                        currentDeviceSerial = null;
+                    }
                     else if (lower.StartsWith("device:") && header.Length > 7)
                     {
                         section = "device";
@@ -941,6 +1155,26 @@ namespace YFMirror
                     if (key == "minimize_to_tray") s.MinimizeToTray = MirrorProfile.ParseBool(val);
                     else if (key == "start_minimized") s.StartMinimized = MirrorProfile.ParseBool(val);
                     else if (key == "auto_mirror_usb") s.AutoMirrorUsb = MirrorProfile.ParseBool(val);
+                }
+                else if (section == "wifi" && key == "recent" && !string.IsNullOrEmpty(rawVal))
+                {
+                    int sep = rawVal.IndexOf('|');
+                    string addr = sep >= 0 ? rawVal.Substring(0, sep).Trim() : rawVal.Trim();
+                    string name = sep >= 0 ? rawVal.Substring(sep + 1).Trim() : "";
+                    if (!string.IsNullOrEmpty(addr))
+                    {
+                        s.RecentWifi.Add(new WifiEntry { Address = addr, Name = name });
+                    }
+                }
+                else if (section == "apps" && key == "pinned" && !string.IsNullOrEmpty(rawVal))
+                {
+                    int sep = rawVal.IndexOf('|');
+                    string pkg = sep >= 0 ? rawVal.Substring(0, sep).Trim() : rawVal.Trim();
+                    string name = sep >= 0 ? rawVal.Substring(sep + 1).Trim() : pkg;
+                    if (!string.IsNullOrEmpty(pkg))
+                    {
+                        s.PinnedApps.Add(new DeviceAppEntry { PackageName = pkg, Name = name });
+                    }
                 }
                 else if (currentProfile != null)
                 {
@@ -968,6 +1202,26 @@ namespace YFMirror
             sb.AppendLine("minimize_to_tray=" + MirrorProfile.FormatBool(MinimizeToTray));
             sb.AppendLine("start_minimized=" + MirrorProfile.FormatBool(StartMinimized));
             sb.AppendLine("auto_mirror_usb=" + MirrorProfile.FormatBool(AutoMirrorUsb));
+
+            if (RecentWifi.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[wifi]");
+                foreach (WifiEntry w in RecentWifi)
+                {
+                    sb.AppendLine("recent=" + w.Address + "|" + (w.Name ?? ""));
+                }
+            }
+
+            if (PinnedApps.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[apps]");
+                foreach (DeviceAppEntry app in PinnedApps)
+                {
+                    sb.AppendLine("pinned=" + app.PackageName + "|" + (app.Name ?? app.PackageName));
+                }
+            }
 
             foreach (KeyValuePair<string, MirrorProfile> entry in DeviceProfiles)
             {
@@ -1033,6 +1287,48 @@ namespace YFMirror
         {
             if (string.IsNullOrEmpty(serial)) return;
             DeviceProfiles.Remove(serial);
+        }
+
+        public void AddRecentWifi(string address, string name)
+        {
+            if (string.IsNullOrEmpty(address)) return;
+            string trimmed = address.Trim();
+            for (int i = RecentWifi.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(RecentWifi[i].Address, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrEmpty(name)) name = RecentWifi[i].Name;
+                    RecentWifi.RemoveAt(i);
+                }
+            }
+            RecentWifi.Insert(0, new WifiEntry { Address = trimmed, Name = name ?? "" });
+            while (RecentWifi.Count > 6) RecentWifi.RemoveAt(RecentWifi.Count - 1);
+        }
+
+        public bool IsAppPinned(string packageName)
+        {
+            foreach (DeviceAppEntry a in PinnedApps)
+            {
+                if (string.Equals(a.PackageName, packageName, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        public void TogglePinnedApp(string packageName, string name)
+        {
+            for (int i = PinnedApps.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(PinnedApps[i].PackageName, packageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    PinnedApps.RemoveAt(i);
+                    return;
+                }
+            }
+            PinnedApps.Add(new DeviceAppEntry
+            {
+                PackageName = packageName,
+                Name = string.IsNullOrEmpty(name) ? packageName : name
+            });
         }
 
         public static bool IsWindowsAutoStartEnabled()
@@ -1238,12 +1534,13 @@ namespace YFMirror
         private readonly bool hasCustomProfile;
         private readonly PillButton actionButton;
         private readonly PillButton profileButton;
+        private readonly PillButton wifiActionButton;
         private readonly Font titleFont = new Font("Segoe UI Semibold", 10.5f);
         private readonly Font glyphFont = new Font("Segoe MDL2 Assets", 14f);
         private readonly Font badgeFont = new Font("Segoe UI Semibold", 8f);
         private bool hovered;
 
-        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile)
+        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction)
         {
             this.hasCustomProfile = hasCustomProfile;
             subtitle = device.Serial + " · " + device.ConnectionLabel;
@@ -1280,6 +1577,17 @@ namespace YFMirror
             Margin = Theme.Pad(0, 0, 14, 14);
             BackColor = Theme.Raised;
 
+            wifiActionButton = new PillButton(
+                device.IsWireless ? "Trennen" : "WLAN",
+                device.IsWireless ? ButtonKind.Danger : ButtonKind.Secondary,
+                onWifiAction,
+                true)
+            {
+                Enabled = device.IsWireless || device.IsReady,
+                Margin = new Padding(0)
+            };
+            Controls.Add(wifiActionButton);
+
             profileButton = new PillButton("Profil", ButtonKind.Secondary, onConfigureProfile, true)
             {
                 Margin = new Padding(0)
@@ -1302,7 +1610,7 @@ namespace YFMirror
 
         public override Size GetPreferredSize(Size proposedSize)
         {
-            return new Size(Theme.Px(316), Theme.Px(138));
+            return new Size(Theme.Px(360), Theme.Px(140));
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -1333,7 +1641,9 @@ namespace YFMirror
             int gap = Theme.Px(6);
             Size startSize = actionButton.GetPreferredSize(Size.Empty);
             Size profSize = profileButton.GetPreferredSize(Size.Empty);
-            int y = Height - inset - Math.Max(startSize.Height, profSize.Height);
+            Size wifiSize = wifiActionButton.GetPreferredSize(Size.Empty);
+            int rowH = Math.Max(startSize.Height, Math.Max(profSize.Height, wifiSize.Height));
+            int y = Height - inset - rowH;
 
             actionButton.Bounds = new Rectangle(
                 Width - inset - startSize.Width,
@@ -1346,6 +1656,12 @@ namespace YFMirror
                 y,
                 profSize.Width,
                 profSize.Height);
+
+            wifiActionButton.Bounds = new Rectangle(
+                profileButton.Left - gap - wifiSize.Width,
+                y,
+                wifiSize.Width,
+                wifiSize.Height);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1410,7 +1726,7 @@ namespace YFMirror
                 g,
                 statusText,
                 Font,
-                new Rectangle(inset + dot + Theme.Px(8), statusTop, Math.Max(0, profileButton.Left - inset - dot - Theme.Px(10)), statusHeight),
+                new Rectangle(inset + dot + Theme.Px(8), statusTop, Math.Max(0, wifiActionButton.Left - inset - dot - Theme.Px(10)), statusHeight),
                 statusColor,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
@@ -1641,9 +1957,13 @@ namespace YFMirror
     internal sealed class MainForm : Form
     {
         private const string DevicesPageId = "devices";
+        private const string AppsPageId = "apps";
         private const string SettingsPageId = "settings";
         private const string UpdatesPageId = "updates";
         private const string AddressPlaceholder = "IP-Adresse:Port, z. B. 192.168.0.24:5555";
+        private const string PairAddressPlaceholder = "Pairing IP:Port, z. B. 192.168.0.24:37123";
+        private const string PairCodePlaceholder = "6-stelliger Code";
+        private const string AppSearchPlaceholder = "App filtern (Name oder Paketname)...";
 
         private static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory;
         private static readonly Regex DeviceLine = new Regex(@"^(\S+)\s+(device|unauthorized|authorizing|offline)\b(.*)$");
@@ -1657,6 +1977,7 @@ namespace YFMirror
 
         // Sidebar
         private readonly NavButton devicesNavButton;
+        private readonly NavButton appsNavButton;
         private readonly NavButton settingsNavButton;
         private readonly NavButton updatesNavButton;
         private readonly Label sidebarStatusLabel;
@@ -1676,7 +1997,49 @@ namespace YFMirror
         private readonly PillButton refreshButton;
         private readonly TextBox wifiAddressBox;
         private readonly PillButton wifiConnectButton;
+        private readonly PillButton scanMdnsButton;
         private readonly Label wifiStatusLabel;
+        private readonly TileFlow recentWifiFlow;
+        private readonly Label recentWifiLabel;
+        private readonly PillButton clearRecentWifiButton;
+        private readonly TileFlow mdnsResultsFlow;
+        private readonly TextBox pairAddressBox;
+        private readonly TextBox pairCodeBox;
+        private readonly PillButton pairButton;
+        private readonly Label pairStatusLabel;
+
+        // Apps & Camera page
+        private readonly TileFlow appsDeviceFlow;
+        private readonly Label appsDeviceHintLabel;
+        private readonly ChoicePill camBackButton;
+        private readonly ChoicePill camFrontButton;
+        private readonly ChoicePill camExternalButton;
+        private readonly ChoicePill camFpsAutoButton;
+        private readonly ChoicePill camFps30Button;
+        private readonly ChoicePill camFps60Button;
+        private readonly ToggleSwitch camMicSwitch;
+        private readonly PillButton startCameraButton;
+        private readonly Label cameraErrorLabel;
+        private readonly TileFlow pinnedAppsFlow;
+        private readonly Label pinnedAppsLabel;
+        private readonly PillButton loadAppsButton;
+        private readonly TextBox appSearchBox;
+        private readonly ToggleSwitch appForceStopSwitch;
+        private readonly ToggleSwitch showSystemAppsSwitch;
+        private readonly Label appsStatusLabel;
+        private readonly TileFlow appsListFlow;
+        private string selectedAppsDeviceSerial = null;
+        private string selectedCameraFacing = "back";
+        private int selectedCameraFps = 0;
+        private List<DeviceAppEntry> loadedApps = new List<DeviceAppEntry>();
+        private string loadedAppsSerial = null;
+        private bool loadingApps;
+        private bool pairingWifi;
+        private bool scanningMdns;
+        private bool switchingWifi;
+        private bool pairAddrPlaceholderActive = true;
+        private bool pairCodePlaceholderActive = true;
+        private bool appSearchPlaceholderActive = true;
 
         // Settings page - Profile selector
         private readonly TileFlow profileSelectorFlow;
@@ -1960,6 +2323,47 @@ namespace YFMirror
             wifiStatusLabel = Theme.Hint("", 660);
             wifiStatusLabel.Visible = false;
 
+            scanMdnsButton = new PillButton("Netzwerk scannen (mDNS)", ButtonKind.Secondary, ScanMdnsAsync, true);
+            clearRecentWifiButton = new PillButton("Verlauf leeren", ButtonKind.Secondary, ClearRecentWifi, true);
+            clearRecentWifiButton.Visible = false;
+            recentWifiLabel = Theme.FieldLabel("Zuletzt verbunden (1-Klick-Reconnect)");
+            recentWifiLabel.Visible = false;
+            recentWifiFlow = new TileFlow();
+            recentWifiFlow.Visible = false;
+            mdnsResultsFlow = new TileFlow();
+            mdnsResultsFlow.Visible = false;
+
+            // Android 11+ Pairing-Zeile
+            Panel pairAddressField = CreatePillInput(PairAddressPlaceholder, out pairAddressBox,
+                delegate { return pairAddrPlaceholderActive; },
+                delegate(bool v) { pairAddrPlaceholderActive = v; },
+                delegate { PairWifiAsync(); });
+            Panel pairCodeField = CreatePillInput(PairCodePlaceholder, out pairCodeBox,
+                delegate { return pairCodePlaceholderActive; },
+                delegate(bool v) { pairCodePlaceholderActive = v; },
+                delegate { PairWifiAsync(); });
+            pairButton = new PillButton("Koppeln", ButtonKind.Primary, PairWifiAsync);
+            pairButton.Margin = new Padding(0);
+
+            TableLayoutPanel pairRow = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = Theme.Pad(0, 0, 0, 6)
+            };
+            pairRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+            pairRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+            pairRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pairRow.Controls.Add(pairAddressField, 0, 0);
+            pairRow.Controls.Add(pairCodeField, 1, 0);
+            pairRow.Controls.Add(pairButton, 2, 0);
+
+            pairStatusLabel = Theme.Hint("", 660);
+            pairStatusLabel.Visible = false;
+
             Panel devicesPage = CreatePage(
                 "Geräte",
                 "Aktuell per USB oder WLAN verfügbare Android-Geräte direkt am PC spiegeln.",
@@ -1973,9 +2377,105 @@ namespace YFMirror
                     Theme.Row(refreshButton, openDisplaySettingsButton)),
                 new Card(
                     "Per WLAN verbinden",
-                    Theme.Hint("Adresse eines Geräts mit aktiviertem WLAN-Debugging eingeben (IP:Port).", 660),
+                    Theme.Hint("Adresse eingeben (IP:Port), per mDNS im Netzwerk suchen oder ein USB-Gerät oben per 1-Klick-Button „WLAN“ umstellen.", 660),
                     wifiRow,
-                    wifiStatusLabel));
+                    Theme.Row(scanMdnsButton, clearRecentWifiButton),
+                    wifiStatusLabel,
+                    mdnsResultsFlow,
+                    recentWifiLabel,
+                    recentWifiFlow),
+                new Card(
+                    "Mit Pairing-Code koppeln (Android 11+)",
+                    Theme.Hint("Am Handy unter Entwickleroptionen → WLAN-Debugging → „Gerät über Pairing-Code koppeln“ öffnen und Adresse + Code hier eintragen.", 660),
+                    pairRow,
+                    pairStatusLabel));
+
+            // --- Seite 2: Apps & Kamera ---
+            appsDeviceFlow = new TileFlow();
+            appsDeviceHintLabel = Theme.Hint("Wähle ein bereites Gerät für Kamera-Spiegelung oder einzelne Apps im virtuellen Display.", 660);
+
+            camBackButton = new ChoicePill("Rückkamera", delegate { selectedCameraFacing = "back"; RefreshCameraUi(); });
+            camFrontButton = new ChoicePill("Frontkamera", delegate { selectedCameraFacing = "front"; RefreshCameraUi(); });
+            camExternalButton = new ChoicePill("Extern", delegate { selectedCameraFacing = "external"; RefreshCameraUi(); });
+
+            camFpsAutoButton = new ChoicePill("Standard", delegate { selectedCameraFps = 0; RefreshCameraUi(); });
+            camFps30Button = new ChoicePill("30 FPS", delegate { selectedCameraFps = 30; RefreshCameraUi(); });
+            camFps60Button = new ChoicePill("60 FPS", delegate { selectedCameraFps = 60; RefreshCameraUi(); });
+
+            camMicSwitch = new ToggleSwitch(
+                "Mikrofon mitübertragen",
+                "Überträgt zusätzlich das Handy-Mikrofon zum Kamera-Bild (--audio-source=mic).");
+            startCameraButton = new PillButton("Kamera spiegeln", ButtonKind.Primary, StartCameraForSelectedDevice);
+            cameraErrorLabel = Theme.Hint("", 660);
+            cameraErrorLabel.ForeColor = Theme.Danger;
+            cameraErrorLabel.Visible = false;
+
+            pinnedAppsLabel = Theme.FieldLabel("Angeheftete Apps (Schnellstart & Tray)");
+            pinnedAppsLabel.Visible = false;
+            pinnedAppsFlow = new TileFlow();
+            pinnedAppsFlow.Visible = false;
+
+            loadAppsButton = new PillButton("Apps vom Gerät laden", ButtonKind.Primary, LoadAppsAsync);
+            Panel appSearchField = CreatePillInput(AppSearchPlaceholder, out appSearchBox,
+                delegate { return appSearchPlaceholderActive; },
+                delegate(bool v) { appSearchPlaceholderActive = v; },
+                delegate { RenderAppsList(); });
+            appSearchBox.TextChanged += delegate { if (!appSearchPlaceholderActive) RenderAppsList(); };
+
+            TableLayoutPanel appToolbar = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = Theme.Pad(0, 4, 0, 8)
+            };
+            appToolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            appToolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            appToolbar.Controls.Add(appSearchField, 0, 0);
+            appToolbar.Controls.Add(loadAppsButton, 1, 0);
+            loadAppsButton.Margin = new Padding(0);
+
+            appForceStopSwitch = new ToggleSwitch(
+                "App beim Start neu öffnen (+)",
+                "Schließt eine bereits offene Instanz auf dem Handy, damit sie direkt im virtuellen PC-Fenster erscheint.")
+            {
+                Checked = true
+            };
+            showSystemAppsSwitch = new ToggleSwitch(
+                "System-Apps anzeigen",
+                "Blendet zusätzlich vorinstallierte Android-System-Apps in der Liste ein.");
+            showSystemAppsSwitch.CheckedChanged += delegate { RenderAppsList(); };
+
+            appsStatusLabel = Theme.Hint("Klicke auf „Apps vom Gerät laden“, um installierte Apps anzuzeigen und einzeln im eigenen PC-Fenster zu starten.", 660);
+            appsListFlow = new TileFlow();
+
+            Panel appsPage = CreatePage(
+                "Apps & Kamera",
+                "Einzelne Android-Apps im eigenen virtuellen Fenster öffnen oder die Handy-Kamera spiegeln.",
+                new Card(
+                    "Zielgerät",
+                    appsDeviceHintLabel,
+                    appsDeviceFlow),
+                new Card(
+                    "Kamera spiegeln (Android 12+)",
+                    Theme.FieldLabel("Kamera-Auswahl"),
+                    Theme.Row(camBackButton, camFrontButton, camExternalButton),
+                    Theme.FieldLabel("Bildrate"),
+                    Theme.Row(camFpsAutoButton, camFps30Button, camFps60Button),
+                    camMicSwitch,
+                    Theme.Row(startCameraButton),
+                    cameraErrorLabel),
+                new Card(
+                    "App im eigenen Fenster starten",
+                    pinnedAppsLabel,
+                    pinnedAppsFlow,
+                    appToolbar,
+                    appForceStopSwitch,
+                    showSystemAppsSwitch,
+                    appsStatusLabel,
+                    appsListFlow));
 
             // --- Seite 2: Einstellungen ---
             // Card 1: Geraete-Profile & Presets
@@ -2189,6 +2689,7 @@ namespace YFMirror
             // --- Content + Navigation zusammenbauen ---
             Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
             devicesNavButton = AddPage(content, DevicesPageId, "Geräte", "\uE8EA", devicesPage);
+            appsNavButton = AddPage(content, AppsPageId, "Apps & Kamera", "\uE71D", appsPage);
             settingsNavButton = AddPage(content, SettingsPageId, "Einstellungen", "\uE713", settingsPage);
             updatesNavButton = AddPage(content, UpdatesPageId, "Updates", "\uE895", updatesPage);
 
@@ -2208,13 +2709,14 @@ namespace YFMirror
             Theme.AddRows(navigation,
                 brand,
                 devicesNavButton,
+                appsNavButton,
                 settingsNavButton,
                 updatesNavButton,
                 spacer,
                 sidebarStatusLabel,
                 sidebarCountLabel,
                 sidebarHint);
-            navigation.RowStyles[4] = new RowStyle(SizeType.Percent, 100f);
+            navigation.RowStyles[5] = new RowStyle(SizeType.Percent, 100f);
 
             Panel sidebar = new Panel
             {
@@ -2235,6 +2737,10 @@ namespace YFMirror
 
             RefreshProfileSelector();
             RefreshSettingsUi();
+            RefreshRecentWifiUi();
+            RefreshAppsDeviceSelector();
+            RefreshCameraUi();
+            RefreshPinnedAppsUi();
             RebuildTrayMenu();
             ShowPage(DevicesPageId);
             ActiveControl = devicesNavButton;
@@ -2346,6 +2852,24 @@ namespace YFMirror
             {
                 ToolStripMenuItem noneItem = new ToolStripMenuItem("Kein Gerät bereit") { Enabled = false };
                 trayMenu.Items.Add(noneItem);
+            }
+            else if (settings.PinnedApps.Count > 0)
+            {
+                AdbDevice targetDev = GetSelectedOrFirstReadyDevice();
+                if (targetDev != null)
+                {
+                    ToolStripMenuItem appsRoot = new ToolStripMenuItem("Apps starten (" + targetDev.DisplayName + ")");
+                    foreach (DeviceAppEntry app in settings.PinnedApps)
+                    {
+                        DeviceAppEntry capturedApp = app;
+                        AdbDevice capturedDev = targetDev;
+                        appsRoot.DropDownItems.Add(new ToolStripMenuItem(capturedApp.Name, null, delegate
+                        {
+                            LaunchAppOnDevice(capturedDev, capturedApp);
+                        }));
+                    }
+                    trayMenu.Items.Add(appsRoot);
+                }
             }
 
             trayMenu.Items.Add(new ToolStripSeparator());
@@ -2603,6 +3127,8 @@ namespace YFMirror
                 shownDevicesKey = newKey;
                 ReplaceTiles(devices);
                 RefreshProfileSelector();
+                RefreshAppsDeviceSelector();
+                RefreshPinnedAppsUi();
                 RebuildTrayMenu();
             }
 
@@ -2631,9 +3157,11 @@ namespace YFMirror
                     captured,
                     custom,
                     delegate { StartMirror(captured); },
+                    delegate { OpenProfileSettingsFor(captured.Serial, captured.DisplayName); },
                     delegate
                     {
-                        OpenProfileSettingsFor(captured.Serial, captured.DisplayName);
+                        if (captured.IsWireless) DisconnectWifiDeviceAsync(captured);
+                        else SwitchDeviceToWifiAsync(captured);
                     });
                 deviceTiles.Controls.Add(tile);
             }
@@ -2885,10 +3413,83 @@ namespace YFMirror
             }
         }
 
+        private static Panel CreatePillInput(string placeholder, out TextBox box, Func<bool> getPlaceholder, Action<bool> setPlaceholder, Action onEnter)
+        {
+            TextBox tb = new TextBox
+            {
+                Font = new Font("Segoe UI", 10.5f),
+                BackColor = Theme.Raised,
+                ForeColor = Theme.Muted,
+                BorderStyle = BorderStyle.None,
+                Text = placeholder,
+                Dock = DockStyle.Fill
+            };
+            Panel field = new Panel
+            {
+                BackColor = Theme.Card,
+                Padding = Theme.Pad(14, 8, 14, 6),
+                Height = Theme.Px(40),
+                Anchor = AnchorStyles.Left | AnchorStyles.Right,
+                Margin = Theme.Pad(0, 0, 10, 0),
+                Cursor = Cursors.IBeam
+            };
+            field.Controls.Add(tb);
+            field.Click += delegate { tb.Focus(); };
+            field.Resize += delegate { field.Invalidate(); };
+            field.Paint += delegate(object sender, PaintEventArgs pe)
+            {
+                pe.Graphics.Clear(Theme.Card);
+                pe.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                RectangleF rect = new RectangleF(0.5f, 0.5f, field.Width - 1.5f, field.Height - 1.5f);
+                using (GraphicsPath path = Theme.RoundedRectangle(rect, rect.Height / 2f))
+                using (SolidBrush fill = new SolidBrush(Theme.Raised))
+                using (Pen border = new Pen(tb.Focused ? Theme.Accent : Theme.Line))
+                {
+                    pe.Graphics.FillPath(fill, path);
+                    pe.Graphics.DrawPath(border, path);
+                }
+            };
+            tb.GotFocus += delegate
+            {
+                if (getPlaceholder())
+                {
+                    setPlaceholder(false);
+                    tb.Text = "";
+                    tb.ForeColor = Theme.Text;
+                }
+                field.Invalidate();
+            };
+            tb.LostFocus += delegate
+            {
+                if (string.IsNullOrEmpty(tb.Text.Trim()))
+                {
+                    setPlaceholder(true);
+                    tb.Text = placeholder;
+                    tb.ForeColor = Theme.Muted;
+                }
+                field.Invalidate();
+            };
+            tb.KeyDown += delegate(object sender, KeyEventArgs ke)
+            {
+                if (ke.KeyCode == Keys.Enter && onEnter != null)
+                {
+                    ke.SuppressKeyPress = true;
+                    onEnter();
+                }
+            };
+            box = tb;
+            return field;
+        }
+
         private void ConnectWifiAsync()
         {
-            if (connectingWifi) return;
             string address = placeholderActive ? "" : wifiAddressBox.Text.Trim();
+            ConnectWifiAddressAsync(address, null);
+        }
+
+        private void ConnectWifiAddressAsync(string address, string friendlyName)
+        {
+            if (connectingWifi) return;
             if (string.IsNullOrEmpty(address))
             {
                 wifiStatusLabel.Text = "Bitte zuerst IP-Adresse und Port eingeben.";
@@ -2928,10 +3529,551 @@ namespace YFMirror
                     wifiStatusLabel.Visible = true;
                     if (ok)
                     {
+                        settings.AddRecentWifi(address, friendlyName);
+                        settings.Save();
+                        RefreshRecentWifiUi();
                         PollDevicesAsync();
                     }
                 });
             });
+        }
+
+        private void SwitchDeviceToWifiAsync(AdbDevice device)
+        {
+            if (switchingWifi || !device.IsReady) return;
+            switchingWifi = true;
+            wifiStatusLabel.Text = "Stelle " + device.DisplayName + " auf WLAN um (IP ermitteln & Port 5555 aktivieren)...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string ip = null;
+                string connectOut = null;
+                string err = null;
+                bool ok = false;
+                try
+                {
+                    string routeOut = RunProcessCapture(ToolPath("adb"), "-s \"" + device.Serial + "\" shell ip route");
+                    ip = AdbHelpers.ParseWifiIp(routeOut);
+                    if (string.IsNullOrEmpty(ip))
+                    {
+                        string addrOut = RunProcessCapture(ToolPath("adb"), "-s \"" + device.Serial + "\" shell ip -f inet addr show wlan0");
+                        ip = AdbHelpers.ParseWifiIp(addrOut);
+                    }
+                    if (string.IsNullOrEmpty(ip))
+                    {
+                        err = "Konnte keine WLAN-IP auf " + device.DisplayName + " finden. Ist das Gerät im selben WLAN?";
+                    }
+                    else
+                    {
+                        RunProcessCapture(ToolPath("adb"), "-s \"" + device.Serial + "\" tcpip 5555");
+                        Thread.Sleep(1200);
+                        string target = ip + ":5555";
+                        connectOut = RunProcessCapture(ToolPath("adb"), "connect \"" + target + "\"").Trim();
+                        ok = connectOut.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!ok)
+                        {
+                            // Ein zweiter kurzer Versuch, falls adbd auf dem Handy etwas laenger brauchte
+                            Thread.Sleep(1000);
+                            connectOut = RunProcessCapture(ToolPath("adb"), "connect \"" + target + "\"").Trim();
+                            ok = connectOut.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = "WLAN-Wechsel fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    switchingWifi = false;
+                    if (ok && !string.IsNullOrEmpty(ip))
+                    {
+                        string addr = ip + ":5555";
+                        wifiStatusLabel.Text = "Verbunden mit " + addr + " (" + device.DisplayName + ") – USB-Kabel kann jetzt abgezogen werden.";
+                        wifiStatusLabel.ForeColor = Theme.Success;
+                        wifiStatusLabel.Visible = true;
+                        settings.AddRecentWifi(addr, device.DisplayName);
+                        settings.Save();
+                        RefreshRecentWifiUi();
+                        PollDevicesAsync();
+                    }
+                    else
+                    {
+                        wifiStatusLabel.Text = !string.IsNullOrEmpty(err) ? err : (string.IsNullOrEmpty(connectOut) ? "WLAN-Verbindung fehlgeschlagen." : connectOut);
+                        wifiStatusLabel.ForeColor = Theme.Danger;
+                        wifiStatusLabel.Visible = true;
+                    }
+                });
+            });
+        }
+
+        private void DisconnectWifiDeviceAsync(AdbDevice device)
+        {
+            wifiStatusLabel.Text = "Trenne " + device.Serial + "...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string outText;
+                try
+                {
+                    outText = RunProcessCapture(ToolPath("adb"), "disconnect \"" + device.Serial + "\"").Trim();
+                }
+                catch (Exception ex)
+                {
+                    outText = "Trennen fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    wifiStatusLabel.Text = string.IsNullOrEmpty(outText) ? "WLAN-Verbindung getrennt." : outText;
+                    wifiStatusLabel.ForeColor = Theme.Muted;
+                    wifiStatusLabel.Visible = true;
+                    PollDevicesAsync();
+                });
+            });
+        }
+
+        private void PairWifiAsync()
+        {
+            if (pairingWifi) return;
+            string addr = pairAddrPlaceholderActive ? "" : pairAddressBox.Text.Trim();
+            string code = pairCodePlaceholderActive ? "" : pairCodeBox.Text.Trim();
+            if (string.IsNullOrEmpty(addr) || string.IsNullOrEmpty(code))
+            {
+                pairStatusLabel.Text = "Bitte Pairing-Adresse (IP:Port) und 6-stelligen Code eingeben.";
+                pairStatusLabel.ForeColor = Theme.Warning;
+                pairStatusLabel.Visible = true;
+                return;
+            }
+
+            pairingWifi = true;
+            pairButton.Enabled = false;
+            pairButton.Text = "Koppelt...";
+            pairStatusLabel.Text = "Kopple mit " + addr + "...";
+            pairStatusLabel.ForeColor = Theme.Muted;
+            pairStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string resultText;
+                bool ok = false;
+                try
+                {
+                    resultText = RunProcessCapture(ToolPath("adb"), "pair \"" + addr + "\" \"" + code + "\"").Trim();
+                    ok = resultText.IndexOf("Successfully paired", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                catch (Exception ex)
+                {
+                    resultText = "Pairing fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    pairingWifi = false;
+                    pairButton.Enabled = true;
+                    pairButton.Text = "Koppeln";
+                    pairStatusLabel.Text = ok
+                        ? resultText + " – jetzt oben mit dem normalen WLAN-Debugging-Port verbinden oder Netzwerk scannen."
+                        : (string.IsNullOrEmpty(resultText) ? "Keine Antwort von ADB." : resultText);
+                    pairStatusLabel.ForeColor = ok ? Theme.Success : Theme.Danger;
+                    pairStatusLabel.Visible = true;
+                    if (ok)
+                    {
+                        PollDevicesAsync();
+                    }
+                });
+            });
+        }
+
+        private void ScanMdnsAsync()
+        {
+            if (scanningMdns) return;
+            scanningMdns = true;
+            scanMdnsButton.Enabled = false;
+            scanMdnsButton.Text = "Scannt...";
+            wifiStatusLabel.Text = "Suche WLAN-Debugging-Geräte per mDNS...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<MdnsEntry> found = new List<MdnsEntry>();
+                string err = null;
+                try
+                {
+                    string output = RunProcessCapture(ToolPath("adb"), "mdns services");
+                    found = AdbHelpers.ParseMdnsServices(output);
+                }
+                catch (Exception ex)
+                {
+                    err = "mDNS-Scan fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    scanningMdns = false;
+                    scanMdnsButton.Enabled = true;
+                    scanMdnsButton.Text = "Netzwerk scannen (mDNS)";
+
+                    mdnsResultsFlow.SuspendLayout();
+                    List<Control> old = new List<Control>();
+                    foreach (Control c in mdnsResultsFlow.Controls) old.Add(c);
+                    mdnsResultsFlow.Controls.Clear();
+                    foreach (Control c in old) c.Dispose();
+
+                    if (err != null)
+                    {
+                        wifiStatusLabel.Text = err;
+                        wifiStatusLabel.ForeColor = Theme.Danger;
+                        mdnsResultsFlow.Visible = false;
+                    }
+                    else if (found.Count == 0)
+                    {
+                        wifiStatusLabel.Text = "Keine WLAN-Debugging-Dienste per mDNS gefunden. Stelle sicher, dass WLAN-Debugging am Handy aktiv ist.";
+                        wifiStatusLabel.ForeColor = Theme.Muted;
+                        mdnsResultsFlow.Visible = false;
+                    }
+                    else
+                    {
+                        wifiStatusLabel.Text = found.Count + " mDNS-Dienst(e) gefunden – anklicken zum Verbinden oder Koppeln:";
+                        wifiStatusLabel.ForeColor = Theme.Success;
+                        foreach (MdnsEntry entry in found)
+                        {
+                            MdnsEntry captured = entry;
+                            string text = (captured.IsPairing ? "Koppeln: " : "Verbinden: ") + captured.Address;
+                            PillButton btn = new PillButton(text, ButtonKind.Secondary, delegate
+                            {
+                                if (captured.IsPairing)
+                                {
+                                    pairAddrPlaceholderActive = false;
+                                    pairAddressBox.Text = captured.Address;
+                                    pairAddressBox.ForeColor = Theme.Text;
+                                    pairCodeBox.Focus();
+                                }
+                                else
+                                {
+                                    ConnectWifiAddressAsync(captured.Address, null);
+                                }
+                            }, true);
+                            mdnsResultsFlow.Controls.Add(btn);
+                        }
+                        mdnsResultsFlow.Visible = true;
+                    }
+                    mdnsResultsFlow.ResumeLayout(true);
+                    if (mdnsResultsFlow.Parent != null) mdnsResultsFlow.Parent.PerformLayout();
+                });
+            });
+        }
+
+        private void RefreshRecentWifiUi()
+        {
+            recentWifiFlow.SuspendLayout();
+            List<Control> old = new List<Control>();
+            foreach (Control c in recentWifiFlow.Controls) old.Add(c);
+            recentWifiFlow.Controls.Clear();
+            foreach (Control c in old) c.Dispose();
+
+            foreach (WifiEntry w in settings.RecentWifi)
+            {
+                WifiEntry captured = w;
+                string label = string.IsNullOrEmpty(captured.Name)
+                    ? captured.Address
+                    : captured.Name + " · " + captured.Address;
+                PillButton btn = new PillButton(label, ButtonKind.Secondary, delegate
+                {
+                    ConnectWifiAddressAsync(captured.Address, captured.Name);
+                }, true);
+                recentWifiFlow.Controls.Add(btn);
+            }
+
+            bool hasAny = settings.RecentWifi.Count > 0;
+            recentWifiLabel.Visible = hasAny;
+            recentWifiFlow.Visible = hasAny;
+            clearRecentWifiButton.Visible = hasAny;
+            recentWifiFlow.ResumeLayout(true);
+            if (recentWifiFlow.Parent != null) recentWifiFlow.Parent.PerformLayout();
+        }
+
+        private void ClearRecentWifi()
+        {
+            settings.RecentWifi.Clear();
+            settings.Save();
+            RefreshRecentWifiUi();
+        }
+
+        private AdbDevice GetSelectedOrFirstReadyDevice()
+        {
+            if (!string.IsNullOrEmpty(selectedAppsDeviceSerial))
+            {
+                foreach (AdbDevice d in lastDevices)
+                {
+                    if (d.IsReady && string.Equals(d.Serial, selectedAppsDeviceSerial, StringComparison.OrdinalIgnoreCase))
+                        return d;
+                }
+            }
+            foreach (AdbDevice d in lastDevices)
+            {
+                if (d.IsReady) return d;
+            }
+            return null;
+        }
+
+        private void RefreshAppsDeviceSelector()
+        {
+            AdbDevice current = GetSelectedOrFirstReadyDevice();
+            selectedAppsDeviceSerial = current != null ? current.Serial : null;
+
+            appsDeviceFlow.SuspendLayout();
+            List<Control> old = new List<Control>();
+            foreach (Control c in appsDeviceFlow.Controls) old.Add(c);
+            appsDeviceFlow.Controls.Clear();
+            foreach (Control c in old) c.Dispose();
+
+            int ready = 0;
+            foreach (AdbDevice d in lastDevices)
+            {
+                if (!d.IsReady) continue;
+                ready++;
+                AdbDevice captured = d;
+                ChoicePill pill = new ChoicePill(captured.DisplayName + " (" + captured.ConnectionLabel + ")", delegate
+                {
+                    selectedAppsDeviceSerial = captured.Serial;
+                    RefreshAppsDeviceSelector();
+                })
+                {
+                    Selected = string.Equals(selectedAppsDeviceSerial, captured.Serial, StringComparison.OrdinalIgnoreCase)
+                };
+                appsDeviceFlow.Controls.Add(pill);
+            }
+
+            appsDeviceHintLabel.Text = ready == 0
+                ? "Kein bereites Gerät verbunden. Verbinde ein Gerät auf der Seite „Geräte“."
+                : "Aktiv gewähltes Gerät für Kamera & App-Starter:";
+            startCameraButton.Enabled = ready > 0;
+            loadAppsButton.Enabled = ready > 0 && !loadingApps;
+
+            appsDeviceFlow.ResumeLayout(true);
+            if (appsDeviceFlow.Parent != null) appsDeviceFlow.Parent.PerformLayout();
+        }
+
+        private void RefreshCameraUi()
+        {
+            camBackButton.Selected = selectedCameraFacing == "back";
+            camFrontButton.Selected = selectedCameraFacing == "front";
+            camExternalButton.Selected = selectedCameraFacing == "external";
+            camFpsAutoButton.Selected = selectedCameraFps == 0;
+            camFps30Button.Selected = selectedCameraFps == 30;
+            camFps60Button.Selected = selectedCameraFps == 60;
+        }
+
+        private void StartCameraForSelectedDevice()
+        {
+            cameraErrorLabel.Visible = false;
+            AdbDevice dev = GetSelectedOrFirstReadyDevice();
+            if (dev == null)
+            {
+                cameraErrorLabel.Text = "Kein bereites Gerät ausgewählt.";
+                cameraErrorLabel.Visible = true;
+                return;
+            }
+
+            try
+            {
+                MirrorProfile profile = settings.GetEffectiveProfile(dev.Serial);
+                string args = profile.BuildCameraArgs(dev, selectedCameraFacing, selectedCameraFps, camMicSwitch.Checked);
+                Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = AppDir
+                });
+            }
+            catch (Exception ex)
+            {
+                cameraErrorLabel.Text = "Kamera-Spiegelung konnte nicht gestartet werden: " + ex.Message;
+                cameraErrorLabel.Visible = true;
+            }
+        }
+
+        private void LoadAppsAsync()
+        {
+            if (loadingApps) return;
+            AdbDevice dev = GetSelectedOrFirstReadyDevice();
+            if (dev == null)
+            {
+                appsStatusLabel.Text = "Bitte zuerst ein Android-Gerät verbinden.";
+                appsStatusLabel.ForeColor = Theme.Warning;
+                return;
+            }
+
+            loadingApps = true;
+            loadAppsButton.Enabled = false;
+            loadAppsButton.Text = "Lädt Apps...";
+            appsStatusLabel.Text = "Lade installierte Apps von " + dev.DisplayName + "...";
+            appsStatusLabel.ForeColor = Theme.Muted;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<DeviceAppEntry> apps = new List<DeviceAppEntry>();
+                string err = null;
+                try
+                {
+                    string output = RunProcessCapture(ToolPath("scrcpy"), "-s \"" + dev.Serial + "\" --list-apps");
+                    apps = AdbHelpers.ParseScrcpyAppList(output);
+                    if (apps.Count == 0 && !string.IsNullOrEmpty(output) && output.IndexOf("ERROR", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        err = "App-Liste konnte nicht gelesen werden: " + output.Trim();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = "scrcpy --list-apps fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    loadingApps = false;
+                    loadAppsButton.Enabled = GetSelectedOrFirstReadyDevice() != null;
+                    loadAppsButton.Text = "Apps vom Gerät laden";
+
+                    if (err != null)
+                    {
+                        appsStatusLabel.Text = err;
+                        appsStatusLabel.ForeColor = Theme.Danger;
+                        return;
+                    }
+
+                    loadedApps = apps;
+                    loadedAppsSerial = dev.Serial;
+                    RenderAppsList();
+                });
+            });
+        }
+
+        private void RenderAppsList()
+        {
+            appsListFlow.SuspendLayout();
+            List<Control> old = new List<Control>();
+            foreach (Control c in appsListFlow.Controls) old.Add(c);
+            appsListFlow.Controls.Clear();
+            foreach (Control c in old) c.Dispose();
+
+            string q = appSearchPlaceholderActive ? "" : appSearchBox.Text.Trim().ToLowerInvariant();
+            bool includeSystem = showSystemAppsSwitch.Checked;
+            int shown = 0;
+
+            foreach (DeviceAppEntry app in loadedApps)
+            {
+                if (app.IsSystem && !includeSystem) continue;
+                if (!string.IsNullOrEmpty(q))
+                {
+                    bool hit = (app.Name != null && app.Name.ToLowerInvariant().IndexOf(q) >= 0)
+                        || (app.PackageName != null && app.PackageName.ToLowerInvariant().IndexOf(q) >= 0);
+                    if (!hit) continue;
+                }
+                if (shown >= 60) break;
+                shown++;
+
+                DeviceAppEntry captured = app;
+                bool pinned = settings.IsAppPinned(captured.PackageName);
+
+                Panel row = new Panel
+                {
+                    Size = new Size(Theme.Px(310), Theme.Px(46)),
+                    BackColor = Theme.Card,
+                    Margin = Theme.Pad(0, 0, 10, 8)
+                };
+                PillButton pinBtn = new PillButton(pinned ? "★" : "☆", pinned ? ButtonKind.Primary : ButtonKind.Secondary, delegate
+                {
+                    settings.TogglePinnedApp(captured.PackageName, captured.Name);
+                    settings.Save();
+                    RefreshPinnedAppsUi();
+                    RebuildTrayMenu();
+                    RenderAppsList();
+                }, true);
+                pinBtn.Margin = new Padding(0);
+
+                PillButton openBtn = new PillButton(captured.Name, ButtonKind.Secondary, delegate
+                {
+                    AdbDevice target = GetSelectedOrFirstReadyDevice();
+                    if (target != null) LaunchAppOnDevice(target, captured);
+                }, true);
+                openBtn.Margin = new Padding(0);
+
+                Size pinSize = pinBtn.GetPreferredSize(Size.Empty);
+                pinBtn.Bounds = new Rectangle(0, Theme.Px(4), pinSize.Width, pinSize.Height);
+                openBtn.Bounds = new Rectangle(pinBtn.Right + Theme.Px(6), Theme.Px(4), Math.Max(Theme.Px(140), row.Width - pinBtn.Right - Theme.Px(8)), pinSize.Height);
+                row.Controls.Add(pinBtn);
+                row.Controls.Add(openBtn);
+                appsListFlow.Controls.Add(row);
+            }
+
+            if (loadedApps.Count > 0)
+            {
+                string devLabel = string.IsNullOrEmpty(loadedAppsSerial) ? "" : " (" + FriendlyNameForSerial(loadedAppsSerial) + ")";
+                appsStatusLabel.Text = shown == 0
+                    ? "Keine passenden Apps gefunden."
+                    : shown + " App(s) angezeigt" + devLabel + " – anklicken zum Starten im virtuellen Display, ☆ zum Anheften.";
+                appsStatusLabel.ForeColor = Theme.Muted;
+            }
+
+            appsListFlow.ResumeLayout(true);
+            if (appsListFlow.Parent != null) appsListFlow.Parent.PerformLayout();
+        }
+
+        private void RefreshPinnedAppsUi()
+        {
+            pinnedAppsFlow.SuspendLayout();
+            List<Control> old = new List<Control>();
+            foreach (Control c in pinnedAppsFlow.Controls) old.Add(c);
+            pinnedAppsFlow.Controls.Clear();
+            foreach (Control c in old) c.Dispose();
+
+            AdbDevice target = GetSelectedOrFirstReadyDevice();
+            foreach (DeviceAppEntry app in settings.PinnedApps)
+            {
+                DeviceAppEntry captured = app;
+                PillButton btn = new PillButton("★ " + captured.Name, ButtonKind.Secondary, delegate
+                {
+                    AdbDevice dev = GetSelectedOrFirstReadyDevice();
+                    if (dev != null) LaunchAppOnDevice(dev, captured);
+                }, true)
+                {
+                    Enabled = target != null
+                };
+                pinnedAppsFlow.Controls.Add(btn);
+            }
+
+            bool hasPinned = settings.PinnedApps.Count > 0;
+            pinnedAppsLabel.Visible = hasPinned;
+            pinnedAppsFlow.Visible = hasPinned;
+            pinnedAppsFlow.ResumeLayout(true);
+            if (pinnedAppsFlow.Parent != null) pinnedAppsFlow.Parent.PerformLayout();
+        }
+
+        private void LaunchAppOnDevice(AdbDevice device, DeviceAppEntry app)
+        {
+            try
+            {
+                MirrorProfile profile = settings.GetEffectiveProfile(device.Serial);
+                string args = profile.BuildAppLaunchArgs(device, app.PackageName, app.Name, appForceStopSwitch.Checked);
+                Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = AppDir
+                });
+            }
+            catch (Exception ex)
+            {
+                appsStatusLabel.Text = "App konnte nicht gestartet werden: " + ex.Message;
+                appsStatusLabel.ForeColor = Theme.Danger;
+            }
         }
 
         private void CheckUpdatesAsync()
@@ -3093,6 +4235,45 @@ namespace YFMirror
                 // 4. Version comparison
                 if (!UpdateChecker.IsNewerVersion("v4.2", "4.1") || UpdateChecker.IsNewerVersion("v4.1", "4.1"))
                     throw new Exception("UpdateChecker comparison failed");
+
+                // 5. WiFi IP & mDNS parsing
+                string ip1 = AdbHelpers.ParseWifiIp("default via 192.168.178.1 dev wlan0\n192.168.178.0/24 dev wlan0 proto kernel scope link src 192.168.178.42");
+                if (ip1 != "192.168.178.42") throw new Exception("ParseWifiIp route failed: " + ip1);
+                string ip2 = AdbHelpers.ParseWifiIp("    inet 10.0.0.15/24 brd 10.0.0.255 scope global wlan0");
+                if (ip2 != "10.0.0.15") throw new Exception("ParseWifiIp addr failed: " + ip2);
+
+                List<MdnsEntry> mdns = AdbHelpers.ParseMdnsServices(
+                    "List of discovered mdns services\n" +
+                    "adb-R5CR-123\t_adb-tls-connect._tcp\t192.168.178.42:40123\n" +
+                    "studio-pair\t_adb-tls-pairing._tcp.\t192.168.178.42:37891\n");
+                if (mdns.Count != 2 || mdns[0].IsPairing || !mdns[1].IsPairing || mdns[0].Address != "192.168.178.42:40123")
+                    throw new Exception("ParseMdnsServices failed");
+
+                // 6. scrcpy --list-apps parsing (single-line + wrapped >= 30 chars)
+                List<DeviceAppEntry> apps = AdbHelpers.ParseScrcpyAppList(
+                    "List of apps:\n" +
+                    " * Settings                       com.android.settings\n" +
+                    " - WhatsApp                       com.whatsapp\n" +
+                    " - Very Long Application Title Over 30 Chars\n" +
+                    "                                  com.example.very_long_app\n");
+                if (apps.Count != 3 || !apps[0].IsSystem || apps[1].PackageName != "com.whatsapp" || apps[2].PackageName != "com.example.very_long_app")
+                    throw new Exception("ParseScrcpyAppList failed: count=" + apps.Count);
+
+                // 7. App launch & camera args + [wifi]/[apps] INI roundtrip
+                string appArgs = loadedDev.BuildAppLaunchArgs(d, "com.whatsapp", "WhatsApp", true);
+                if (appArgs.IndexOf("--new-display", StringComparison.Ordinal) < 0 || appArgs.IndexOf("--start-app=\"+com.whatsapp\"", StringComparison.Ordinal) < 0)
+                    throw new Exception("BuildAppLaunchArgs failed: " + appArgs);
+                string camArgs = loadedDev.BuildCameraArgs(d, "front", 60, true);
+                if (camArgs.IndexOf("--video-source=camera --camera-facing=front", StringComparison.Ordinal) < 0
+                    || camArgs.IndexOf("--camera-fps=60", StringComparison.Ordinal) < 0
+                    || camArgs.IndexOf("--turn-screen-off", StringComparison.Ordinal) >= 0)
+                    throw new Exception("BuildCameraArgs failed: " + camArgs);
+
+                s.AddRecentWifi("192.168.178.42:5555", "Galaxy Tab S7");
+                s.TogglePinnedApp("com.whatsapp", "WhatsApp");
+                AppSettings loaded2 = AppSettings.ParseIni(s.SerializeIni());
+                if (loaded2.RecentWifi.Count != 1 || !loaded2.IsAppPinned("com.whatsapp"))
+                    throw new Exception("Wifi/Apps INI roundtrip failed");
 
                 return 0;
             }
