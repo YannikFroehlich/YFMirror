@@ -1,6 +1,7 @@
 // YFMirror - Windows GUI for scrcpy in the visual style of YFRemote.
 // Polls "adb devices -l" in the background, shows available USB/WLAN devices as cards,
-// allows connecting to wireless ADB devices, and checks GitHub Releases for updates.
+// supports per-device profiles, video/audio/comfort settings, system tray + auto-mirror on USB,
+// wireless ADB connect, and GitHub Releases update checking.
 //
 // Must stay compatible with C# 5 and .NET Framework 4.0 APIs so it compiles with both
 // Mono mcs (Linux CI) and Windows csc.exe without bundling a runtime.
@@ -19,9 +20,11 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("YFMirror")]
 [assembly: AssemblyProduct("YFMirror")]
@@ -133,6 +136,18 @@ namespace YFMirror
             };
         }
 
+        public static Label FieldLabel(string text)
+        {
+            return new Label
+            {
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 9.5f),
+                ForeColor = Text,
+                Text = text,
+                Margin = Pad(0, 6, 0, 6)
+            };
+        }
+
         public static void AddRows(TableLayoutPanel panel, params Control[] controls)
         {
             panel.RowCount = controls.Length;
@@ -202,6 +217,57 @@ namespace YFMirror
             }
             catch
             {
+            }
+        }
+    }
+
+    internal sealed class DarkMenuColorTable : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Theme.Card; } }
+        public override Color MenuBorder { get { return Theme.Line; } }
+        public override Color MenuItemBorder { get { return Color.Transparent; } }
+        public override Color MenuItemSelected { get { return Theme.Hover; } }
+        public override Color MenuItemSelectedGradientBegin { get { return Theme.Hover; } }
+        public override Color MenuItemSelectedGradientEnd { get { return Theme.Hover; } }
+        public override Color MenuItemPressedGradientBegin { get { return Theme.Selection; } }
+        public override Color MenuItemPressedGradientEnd { get { return Theme.Selection; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.Card; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.Card; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.Card; } }
+        public override Color SeparatorDark { get { return Theme.Line; } }
+        public override Color SeparatorLight { get { return Theme.Line; } }
+        public override Color CheckBackground { get { return Color.FromArgb(44, Theme.Accent); } }
+        public override Color CheckSelectedBackground { get { return Color.FromArgb(64, Theme.Accent); } }
+    }
+
+    internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkMenuColorTable())
+        {
+            RoundedEdges = false;
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Enabled ? Theme.Text : Theme.Disabled;
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = e.ImageRectangle;
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(50, Theme.Accent)))
+            using (Pen check = new Pen(Theme.Accent, 2f))
+            {
+                g.FillEllipse(fill, r);
+                g.DrawLines(check, new Point[]
+                {
+                    new Point(r.Left + 4, r.Top + r.Height / 2),
+                    new Point(r.Left + r.Width / 2 - 1, r.Bottom - 4),
+                    new Point(r.Right - 4, r.Top + 4)
+                });
             }
         }
     }
@@ -281,18 +347,25 @@ namespace YFMirror
     internal sealed class PillButton : Button
     {
         private readonly ButtonKind kind;
+        private readonly bool compact;
         private bool hovered;
         private bool pressed;
 
         public PillButton(string text, ButtonKind kind, Action action)
+            : this(text, kind, action, false)
+        {
+        }
+
+        public PillButton(string text, ButtonKind kind, Action action, bool compact)
         {
             this.kind = kind;
+            this.compact = compact;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             Text = text;
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI Semibold", 9.5f);
+            Font = new Font("Segoe UI Semibold", compact ? 8.8f : 9.5f);
             Margin = Theme.Pad(0, 0, 8, 6);
             if (action != null)
             {
@@ -303,7 +376,9 @@ namespace YFMirror
         public override Size GetPreferredSize(Size proposedSize)
         {
             Size textSize = TextRenderer.MeasureText(Text, Font);
-            return new Size(textSize.Width + Theme.Px(32), textSize.Height + Theme.Px(16));
+            int padX = compact ? Theme.Px(20) : Theme.Px(32);
+            int padY = compact ? Theme.Px(12) : Theme.Px(16);
+            return new Size(textSize.Width + padX, textSize.Height + padY);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
@@ -379,7 +454,7 @@ namespace YFMirror
         }
     }
 
-    // Auswahl-Pille fuer den Anzeigemodus (wie aktive Navigation/Filter im YFRemote-Stil).
+    // Auswahl-Pille fuer Modi, Qualitaetsstufen und Geraeteprofile.
     internal sealed class ChoicePill : Button
     {
         private bool selected;
@@ -392,7 +467,7 @@ namespace YFMirror
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI Semibold", 9.5f);
+            Font = new Font("Segoe UI Semibold", 9.2f);
             Margin = Theme.Pad(0, 0, 8, 8);
             if (action != null)
             {
@@ -409,11 +484,12 @@ namespace YFMirror
         public override Size GetPreferredSize(Size proposedSize)
         {
             Size textSize = TextRenderer.MeasureText(Text, Font);
-            return new Size(textSize.Width + Theme.Px(28), textSize.Height + Theme.Px(14));
+            return new Size(textSize.Width + Theme.Px(26), textSize.Height + Theme.Px(14));
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -533,71 +609,153 @@ namespace YFMirror
         VirtualDisplay
     }
 
-    internal sealed class MirrorSettings
+    internal enum VideoCodec
+    {
+        H264,
+        H265,
+        Av1
+    }
+
+    internal enum AudioMode
+    {
+        Output,
+        Duplicate,
+        Mic,
+        Off
+    }
+
+    internal sealed class MirrorProfile
     {
         public DisplayMode Mode = DisplayMode.Cover;
         public bool StartFullscreen = false;
 
-        private static string SettingsFilePath()
+        // Qualitaet & Video (0 = scrcpy-Standard)
+        public int MaxSize = 0;
+        public int MaxFps = 0;
+        public int BitrateMbps = 0;
+        public VideoCodec Codec = VideoCodec.H264;
+
+        // Audio & Komfort
+        public AudioMode Audio = AudioMode.Output;
+        public bool TurnScreenOff = false;
+        public bool StayAwake = false;
+        public bool AlwaysOnTop = false;
+        public bool Borderless = false;
+        public bool UhidKeyboard = false;
+
+        public MirrorProfile Clone()
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "YFMirror");
-            return Path.Combine(dir, "settings.ini");
+            return (MirrorProfile)MemberwiseClone();
         }
 
-        public static MirrorSettings Load()
+        public void ApplyPreset(string preset)
         {
-            MirrorSettings s = new MirrorSettings();
-            try
+            if (preset == "gaming")
             {
-                string path = SettingsFilePath();
-                if (!File.Exists(path)) return s;
-                string[] lines = File.ReadAllLines(path);
-                foreach (string raw in lines)
-                {
-                    string line = raw.Trim();
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string key = line.Substring(0, eq).Trim().ToLowerInvariant();
-                    string val = line.Substring(eq + 1).Trim().ToLowerInvariant();
-                    if (key == "display_mode")
-                    {
-                        if (val == "letterbox") s.Mode = DisplayMode.Letterbox;
-                        else if (val == "cover") s.Mode = DisplayMode.Cover;
-                        else if (val == "stretched") s.Mode = DisplayMode.Stretched;
-                        else if (val == "virtual") s.Mode = DisplayMode.VirtualDisplay;
-                    }
-                    else if (key == "fullscreen")
-                    {
-                        s.StartFullscreen = (val == "true" || val == "1");
-                    }
-                }
+                Mode = DisplayMode.Cover;
+                MaxSize = 0;
+                MaxFps = 120;
+                BitrateMbps = 16;
+                Codec = VideoCodec.H265;
+                Audio = AudioMode.Output;
+                StayAwake = true;
+                UhidKeyboard = true;
             }
-            catch
+            else if (preset == "wifi")
             {
+                Mode = DisplayMode.Cover;
+                MaxSize = 1280;
+                MaxFps = 60;
+                BitrateMbps = 4;
+                Codec = VideoCodec.H265;
+                Audio = AudioMode.Output;
             }
-            return s;
+            else
+            {
+                Mode = DisplayMode.Cover;
+                StartFullscreen = false;
+                MaxSize = 0;
+                MaxFps = 0;
+                BitrateMbps = 0;
+                Codec = VideoCodec.H264;
+                Audio = AudioMode.Output;
+                TurnScreenOff = false;
+                StayAwake = false;
+                AlwaysOnTop = false;
+                Borderless = false;
+                UhidKeyboard = false;
+            }
         }
 
-        public void Save()
+        public void ParseKeyValue(string key, string val)
         {
-            try
+            if (key == "display_mode")
             {
-                string path = SettingsFilePath();
-                string dir = Path.GetDirectoryName(path);
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                string modeVal = Mode == DisplayMode.Letterbox ? "letterbox"
-                    : Mode == DisplayMode.Stretched ? "stretched"
-                    : Mode == DisplayMode.VirtualDisplay ? "virtual"
-                    : "cover";
-                File.WriteAllText(path,
-                    "display_mode=" + modeVal + "\r\n" +
-                    "fullscreen=" + (StartFullscreen ? "true" : "false") + "\r\n");
+                if (val == "letterbox") Mode = DisplayMode.Letterbox;
+                else if (val == "cover") Mode = DisplayMode.Cover;
+                else if (val == "stretched") Mode = DisplayMode.Stretched;
+                else if (val == "virtual") Mode = DisplayMode.VirtualDisplay;
             }
-            catch
+            else if (key == "fullscreen") StartFullscreen = ParseBool(val);
+            else if (key == "max_size") { int v; if (int.TryParse(val, out v) && v >= 0) MaxSize = v; }
+            else if (key == "max_fps") { int v; if (int.TryParse(val, out v) && v >= 0) MaxFps = v; }
+            else if (key == "bitrate_mbps") { int v; if (int.TryParse(val, out v) && v >= 0) BitrateMbps = v; }
+            else if (key == "video_codec")
             {
+                if (val == "h265") Codec = VideoCodec.H265;
+                else if (val == "av1") Codec = VideoCodec.Av1;
+                else Codec = VideoCodec.H264;
             }
+            else if (key == "audio_mode")
+            {
+                if (val == "duplicate") Audio = AudioMode.Duplicate;
+                else if (val == "mic") Audio = AudioMode.Mic;
+                else if (val == "off") Audio = AudioMode.Off;
+                else Audio = AudioMode.Output;
+            }
+            else if (key == "turn_screen_off") TurnScreenOff = ParseBool(val);
+            else if (key == "stay_awake") StayAwake = ParseBool(val);
+            else if (key == "always_on_top") AlwaysOnTop = ParseBool(val);
+            else if (key == "borderless") Borderless = ParseBool(val);
+            else if (key == "uhid_keyboard") UhidKeyboard = ParseBool(val);
+        }
+
+        public void WriteTo(StringBuilder sb)
+        {
+            string modeVal = Mode == DisplayMode.Letterbox ? "letterbox"
+                : Mode == DisplayMode.Stretched ? "stretched"
+                : Mode == DisplayMode.VirtualDisplay ? "virtual"
+                : "cover";
+            string codecVal = Codec == VideoCodec.H265 ? "h265"
+                : Codec == VideoCodec.Av1 ? "av1"
+                : "h264";
+            string audioVal = Audio == AudioMode.Duplicate ? "duplicate"
+                : Audio == AudioMode.Mic ? "mic"
+                : Audio == AudioMode.Off ? "off"
+                : "output";
+
+            sb.AppendLine("display_mode=" + modeVal);
+            sb.AppendLine("fullscreen=" + FormatBool(StartFullscreen));
+            sb.AppendLine("max_size=" + MaxSize);
+            sb.AppendLine("max_fps=" + MaxFps);
+            sb.AppendLine("bitrate_mbps=" + BitrateMbps);
+            sb.AppendLine("video_codec=" + codecVal);
+            sb.AppendLine("audio_mode=" + audioVal);
+            sb.AppendLine("turn_screen_off=" + FormatBool(TurnScreenOff));
+            sb.AppendLine("stay_awake=" + FormatBool(StayAwake));
+            sb.AppendLine("always_on_top=" + FormatBool(AlwaysOnTop));
+            sb.AppendLine("borderless=" + FormatBool(Borderless));
+            sb.AppendLine("uhid_keyboard=" + FormatBool(UhidKeyboard));
+        }
+
+        public static bool ParseBool(string val)
+        {
+            return val == "true" || val == "1";
+        }
+
+        public static string FormatBool(bool val)
+        {
+            return val ? "true" : "false";
         }
 
         public string ModeDisplayName()
@@ -619,37 +777,304 @@ namespace YFMirror
             return "Erstellt auf Android ein eigenes virtuelles Display genau in deiner PC-Fenster- oder Vollbildauflösung – komplett ohne Balken, ohne Verzerrung und ohne Abschneiden.";
         }
 
+        public string AudioDescription()
+        {
+            if (Audio == AudioMode.Output)
+                return "Leitet den gesamten Android-Ton an den PC weiter (Gerät bleibt dabei stumm; Android 11+).";
+            if (Audio == AudioMode.Duplicate)
+                return "Spielt Medien-Audio gleichzeitig am PC und auf dem Android-Gerät ab (Android 13+, Apps können Opt-Out setzen).";
+            if (Audio == AudioMode.Mic)
+                return "Überträgt das Mikrofon des Android-Geräts statt der Medienausgabe.";
+            return "Kein Audio übertragen – spart Bandbreite und Akkuleistung.";
+        }
+
         public string SummaryText()
         {
-            return "Anzeige: " + ModeDisplayName() + (StartFullscreen ? " · Vollbild" : " · Fenster");
+            List<string> parts = new List<string>();
+            parts.Add(ModeDisplayName());
+            parts.Add(StartFullscreen ? "Vollbild" : "Fenster");
+            if (MaxSize > 0) parts.Add(MaxSize + "p");
+            if (MaxFps > 0) parts.Add(MaxFps + " FPS");
+            if (BitrateMbps > 0) parts.Add(BitrateMbps + " Mbit/s");
+            if (Codec == VideoCodec.H265) parts.Add("H.265");
+            else if (Codec == VideoCodec.Av1) parts.Add("AV1");
+            if (Audio == AudioMode.Off) parts.Add("Ton aus");
+            else if (Audio == AudioMode.Duplicate) parts.Add("Ton doppelt");
+            else if (Audio == AudioMode.Mic) parts.Add("Mikrofon");
+            if (TurnScreenOff) parts.Add("Display aus");
+            return string.Join(" · ", parts.ToArray());
         }
 
         public string BuildScrcpyArgs(AdbDevice device)
         {
             string safeTitle = device.DisplayName.Replace("\"", "");
-            string args = "-s \"" + device.Serial + "\" --window-title=\"YFMirror - " + safeTitle + "\"";
-            if (StartFullscreen)
-            {
-                args += " --fullscreen";
-            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append("-s \"").Append(device.Serial).Append("\" --window-title=\"YFMirror - ").Append(safeTitle).Append("\"");
+
+            if (StartFullscreen) sb.Append(" --fullscreen");
+            if (AlwaysOnTop) sb.Append(" --always-on-top");
+            if (Borderless) sb.Append(" --window-borderless");
 
             if (Mode == DisplayMode.Letterbox)
             {
-                args += " --render-fit=letterbox";
+                sb.Append(" --render-fit=letterbox");
             }
             else if (Mode == DisplayMode.Cover)
             {
-                args += " --render-fit=cover --no-window-aspect-ratio-lock";
+                sb.Append(" --render-fit=cover --no-window-aspect-ratio-lock");
             }
             else if (Mode == DisplayMode.Stretched)
             {
-                args += " --render-fit=stretched --no-window-aspect-ratio-lock";
+                sb.Append(" --render-fit=stretched --no-window-aspect-ratio-lock");
             }
             else
             {
-                args += " --new-display --flex-display --keep-active";
+                sb.Append(" --new-display --flex-display --keep-active");
             }
-            return args;
+
+            if (MaxSize > 0) sb.Append(" --max-size=").Append(MaxSize);
+            if (MaxFps > 0) sb.Append(" --max-fps=").Append(MaxFps);
+            if (BitrateMbps > 0) sb.Append(" --video-bit-rate=").Append(BitrateMbps).Append("M");
+            if (Codec == VideoCodec.H265) sb.Append(" --video-codec=h265");
+            else if (Codec == VideoCodec.Av1) sb.Append(" --video-codec=av1");
+
+            if (Audio == AudioMode.Off) sb.Append(" --no-audio");
+            else if (Audio == AudioMode.Duplicate) sb.Append(" --audio-source=playback --audio-dup");
+            else if (Audio == AudioMode.Mic) sb.Append(" --audio-source=mic");
+
+            if (TurnScreenOff) sb.Append(" --turn-screen-off");
+            if (StayAwake) sb.Append(" --stay-awake");
+            if (UhidKeyboard) sb.Append(" --keyboard=uhid");
+
+            return sb.ToString();
+        }
+    }
+
+    internal sealed class AppSettings
+    {
+        public MirrorProfile DefaultProfile = new MirrorProfile();
+        public Dictionary<string, MirrorProfile> DeviceProfiles = new Dictionary<string, MirrorProfile>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> DeviceNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // System-Tray & Automatik
+        public bool MinimizeToTray = true;
+        public bool StartMinimized = false;
+        public bool AutoMirrorUsb = false;
+
+        private const string AutoStartRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AutoStartValueName = "YFMirror";
+
+        private static string SettingsFilePath()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "YFMirror");
+            return Path.Combine(dir, "settings.ini");
+        }
+
+        public static AppSettings Load()
+        {
+            try
+            {
+                string path = SettingsFilePath();
+                if (!File.Exists(path)) return new AppSettings();
+                return ParseIni(File.ReadAllText(path, Encoding.UTF8));
+            }
+            catch
+            {
+                return new AppSettings();
+            }
+        }
+
+        public static AppSettings ParseIni(string content)
+        {
+            AppSettings s = new AppSettings();
+            if (string.IsNullOrEmpty(content)) return s;
+
+            string section = "default";
+            MirrorProfile currentProfile = s.DefaultProfile;
+            string currentDeviceSerial = null;
+
+            string[] lines = content.Split(new char[] { '\n' });
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    string header = line.Substring(1, line.Length - 2).Trim();
+                    string lower = header.ToLowerInvariant();
+                    if (lower == "default")
+                    {
+                        section = "default";
+                        currentProfile = s.DefaultProfile;
+                        currentDeviceSerial = null;
+                    }
+                    else if (lower == "tray")
+                    {
+                        section = "tray";
+                        currentProfile = null;
+                        currentDeviceSerial = null;
+                    }
+                    else if (lower.StartsWith("device:") && header.Length > 7)
+                    {
+                        section = "device";
+                        currentDeviceSerial = header.Substring(7).Trim();
+                        if (!s.DeviceProfiles.TryGetValue(currentDeviceSerial, out currentProfile))
+                        {
+                            currentProfile = s.DefaultProfile.Clone();
+                            s.DeviceProfiles[currentDeviceSerial] = currentProfile;
+                        }
+                    }
+                    continue;
+                }
+
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                string rawVal = line.Substring(eq + 1).Trim();
+                string val = rawVal.ToLowerInvariant();
+
+                if (section == "tray")
+                {
+                    if (key == "minimize_to_tray") s.MinimizeToTray = MirrorProfile.ParseBool(val);
+                    else if (key == "start_minimized") s.StartMinimized = MirrorProfile.ParseBool(val);
+                    else if (key == "auto_mirror_usb") s.AutoMirrorUsb = MirrorProfile.ParseBool(val);
+                }
+                else if (currentProfile != null)
+                {
+                    if (section == "device" && key == "device_name" && !string.IsNullOrEmpty(currentDeviceSerial))
+                    {
+                        s.DeviceNames[currentDeviceSerial] = rawVal;
+                    }
+                    else
+                    {
+                        currentProfile.ParseKeyValue(key, val);
+                    }
+                }
+            }
+
+            return s;
+        }
+
+        public string SerializeIni()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("[default]");
+            DefaultProfile.WriteTo(sb);
+            sb.AppendLine();
+            sb.AppendLine("[tray]");
+            sb.AppendLine("minimize_to_tray=" + MirrorProfile.FormatBool(MinimizeToTray));
+            sb.AppendLine("start_minimized=" + MirrorProfile.FormatBool(StartMinimized));
+            sb.AppendLine("auto_mirror_usb=" + MirrorProfile.FormatBool(AutoMirrorUsb));
+
+            foreach (KeyValuePair<string, MirrorProfile> entry in DeviceProfiles)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[device:" + entry.Key + "]");
+                string friendly;
+                if (DeviceNames.TryGetValue(entry.Key, out friendly) && !string.IsNullOrEmpty(friendly))
+                {
+                    sb.AppendLine("device_name=" + friendly);
+                }
+                entry.Value.WriteTo(sb);
+            }
+            return sb.ToString();
+        }
+
+        public void Save()
+        {
+            try
+            {
+                string path = SettingsFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(path, SerializeIni(), Encoding.UTF8);
+            }
+            catch
+            {
+            }
+        }
+
+        public bool HasDeviceProfile(string serial)
+        {
+            return !string.IsNullOrEmpty(serial) && DeviceProfiles.ContainsKey(serial);
+        }
+
+        public MirrorProfile GetEffectiveProfile(string serial)
+        {
+            MirrorProfile custom;
+            if (!string.IsNullOrEmpty(serial) && DeviceProfiles.TryGetValue(serial, out custom))
+            {
+                return custom;
+            }
+            return DefaultProfile;
+        }
+
+        public MirrorProfile GetOrCreateDeviceProfile(string serial, string displayName)
+        {
+            if (string.IsNullOrEmpty(serial)) return DefaultProfile;
+            if (!string.IsNullOrEmpty(displayName))
+            {
+                DeviceNames[serial] = displayName;
+            }
+            MirrorProfile existing;
+            if (DeviceProfiles.TryGetValue(serial, out existing))
+            {
+                return existing;
+            }
+            MirrorProfile created = DefaultProfile.Clone();
+            DeviceProfiles[serial] = created;
+            return created;
+        }
+
+        public void RemoveDeviceProfile(string serial)
+        {
+            if (string.IsNullOrEmpty(serial)) return;
+            DeviceProfiles.Remove(serial);
+        }
+
+        public static bool IsWindowsAutoStartEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, false))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue(AutoStartValueName);
+                    return val != null && !string.IsNullOrEmpty(val.ToString());
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool SetWindowsAutoStart(bool enabled)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, true))
+                {
+                    if (key == null) return false;
+                    if (enabled)
+                    {
+                        string exe = Application.ExecutablePath;
+                        key.SetValue(AutoStartValueName, "\"" + exe + "\" --minimized");
+                    }
+                    else
+                    {
+                        key.DeleteValue(AutoStartValueName, false);
+                    }
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 
@@ -802,7 +1227,7 @@ namespace YFMirror
         }
     }
 
-    // Geraetekachel wie DeviceTile in YFRemote: Symbol, Name, Seriennummer/Verbindung, Statuspunkt und Knopf.
+    // Geraetekachel wie DeviceTile in YFRemote: Symbol, Name, Profil-Hinweis, Statuspunkt und Knoepfe.
     internal sealed class DeviceTile : Control
     {
         private readonly string subtitle;
@@ -810,13 +1235,17 @@ namespace YFMirror
         private readonly string statusText;
         private readonly Color statusColor;
         private readonly Color dotColor;
+        private readonly bool hasCustomProfile;
         private readonly PillButton actionButton;
+        private readonly PillButton profileButton;
         private readonly Font titleFont = new Font("Segoe UI Semibold", 10.5f);
         private readonly Font glyphFont = new Font("Segoe MDL2 Assets", 14f);
+        private readonly Font badgeFont = new Font("Segoe UI Semibold", 8f);
         private bool hovered;
 
-        public DeviceTile(AdbDevice device, Action onStart)
+        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile)
         {
+            this.hasCustomProfile = hasCustomProfile;
             subtitle = device.Serial + " · " + device.ConnectionLabel;
             glyph = device.IsWireless ? "\uE701" : "\uE8EA";
 
@@ -851,7 +1280,13 @@ namespace YFMirror
             Margin = Theme.Pad(0, 0, 14, 14);
             BackColor = Theme.Raised;
 
-            actionButton = new PillButton("Spiegeln", ButtonKind.Primary, onStart)
+            profileButton = new PillButton("Profil", ButtonKind.Secondary, onConfigureProfile, true)
+            {
+                Margin = new Padding(0)
+            };
+            Controls.Add(profileButton);
+
+            actionButton = new PillButton("Spiegeln", ButtonKind.Primary, onStart, true)
             {
                 Enabled = device.IsReady,
                 Margin = new Padding(0)
@@ -867,7 +1302,7 @@ namespace YFMirror
 
         public override Size GetPreferredSize(Size proposedSize)
         {
-            return new Size(Theme.Px(300), Theme.Px(132));
+            return new Size(Theme.Px(316), Theme.Px(138));
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -894,13 +1329,23 @@ namespace YFMirror
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
-            int inset = Theme.Px(16);
-            Size buttonSize = actionButton.GetPreferredSize(Size.Empty);
+            int inset = Theme.Px(14);
+            int gap = Theme.Px(6);
+            Size startSize = actionButton.GetPreferredSize(Size.Empty);
+            Size profSize = profileButton.GetPreferredSize(Size.Empty);
+            int y = Height - inset - Math.Max(startSize.Height, profSize.Height);
+
             actionButton.Bounds = new Rectangle(
-                Width - inset - buttonSize.Width,
-                Height - inset - buttonSize.Height,
-                buttonSize.Width,
-                buttonSize.Height);
+                Width - inset - startSize.Width,
+                y,
+                startSize.Width,
+                startSize.Height);
+
+            profileButton.Bounds = new Rectangle(
+                actionButton.Left - gap - profSize.Width,
+                y,
+                profSize.Width,
+                profSize.Height);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -917,7 +1362,7 @@ namespace YFMirror
                 g.DrawPath(border, path);
             }
 
-            int inset = Theme.Px(16);
+            int inset = Theme.Px(14);
             RectangleF box = new RectangleF(inset, inset, Theme.Px(42), Theme.Px(42));
             using (GraphicsPath path = Theme.RoundedRectangle(box, Theme.PxF(11f)))
             using (SolidBrush fill = new SolidBrush(Color.FromArgb(30, Theme.Accent)))
@@ -929,10 +1374,29 @@ namespace YFMirror
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
             int textLeft = (int)box.Right + Theme.Px(12);
-            int textWidth = Width - inset - textLeft;
+            int textRight = Width - inset;
+
+            if (hasCustomProfile)
+            {
+                string tag = "Profil";
+                Size tagSize = TextRenderer.MeasureText(tag, badgeFont);
+                int th = Theme.Px(19);
+                int tw = tagSize.Width + Theme.Px(10);
+                RectangleF pill = new RectangleF(Width - inset - tw, inset + Theme.Px(1), tw, th);
+                using (GraphicsPath pillPath = Theme.RoundedRectangle(pill, th / 2f))
+                using (SolidBrush fill = new SolidBrush(Color.FromArgb(36, Theme.Accent)))
+                {
+                    g.FillPath(fill, pillPath);
+                }
+                TextRenderer.DrawText(g, tag, badgeFont, Rectangle.Round(pill), Theme.Accent,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                textRight = (int)pill.Left - Theme.Px(6);
+            }
+
+            int textWidth = Math.Max(0, textRight - textLeft);
             const TextFormatFlags flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
             TextRenderer.DrawText(g, Text, titleFont, new Rectangle(textLeft, inset, textWidth, Theme.Px(22)), Theme.Text, flags);
-            TextRenderer.DrawText(g, subtitle, Font, new Rectangle(textLeft, inset + Theme.Px(22), textWidth, Theme.Px(20)), Theme.Muted, flags);
+            TextRenderer.DrawText(g, subtitle, Font, new Rectangle(textLeft, inset + Theme.Px(22), Width - inset - textLeft, Theme.Px(20)), Theme.Muted, flags);
 
             int dot = Theme.Px(8);
             int statusTop = actionButton.Top;
@@ -946,7 +1410,7 @@ namespace YFMirror
                 g,
                 statusText,
                 Font,
-                new Rectangle(inset + dot + Theme.Px(8), statusTop, Math.Max(0, actionButton.Left - inset - dot - Theme.Px(12)), statusHeight),
+                new Rectangle(inset + dot + Theme.Px(8), statusTop, Math.Max(0, profileButton.Left - inset - dot - Theme.Px(10)), statusHeight),
                 statusColor,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
@@ -957,6 +1421,7 @@ namespace YFMirror
             {
                 titleFont.Dispose();
                 glyphFont.Dispose();
+                badgeFont.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -1131,7 +1596,6 @@ namespace YFMirror
             }
             if (!cParsed)
             {
-                // Lokaler Commit-Hash o. Ae. vs. echtes Release
                 return true;
             }
 
@@ -1186,8 +1650,10 @@ namespace YFMirror
         private static readonly Regex ModelRegex = new Regex(@"model:(\S+)");
 
         private readonly string currentVersion;
-        private readonly MirrorSettings settings;
+        private readonly AppSettings settings;
+        private readonly bool startHidden;
         private readonly List<NavPage> pages = new List<NavPage>();
+        private readonly HashSet<string> knownReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Sidebar
         private readonly NavButton devicesNavButton;
@@ -1195,6 +1661,10 @@ namespace YFMirror
         private readonly NavButton updatesNavButton;
         private readonly Label sidebarStatusLabel;
         private readonly Label sidebarCountLabel;
+
+        // Tray
+        private readonly NotifyIcon trayIcon;
+        private readonly ContextMenuStrip trayMenu;
 
         // Devices page
         private readonly Card updateBannerCard;
@@ -1208,13 +1678,55 @@ namespace YFMirror
         private readonly PillButton wifiConnectButton;
         private readonly Label wifiStatusLabel;
 
-        // Settings page
+        // Settings page - Profile selector
+        private readonly TileFlow profileSelectorFlow;
+        private readonly Label profileHintLabel;
+        private readonly PillButton resetProfileButton;
+        private string selectedProfileSerial = null; // null = global default
+
+        // Settings page - Display
         private readonly ToggleSwitch fullscreenSwitch;
         private readonly ChoicePill modeLetterboxButton;
         private readonly ChoicePill modeCoverButton;
         private readonly ChoicePill modeStretchedButton;
         private readonly ChoicePill modeVirtualButton;
         private readonly Label modeDescriptionLabel;
+
+        // Settings page - Video quality
+        private readonly ChoicePill sizeOrigButton;
+        private readonly ChoicePill size1920Button;
+        private readonly ChoicePill size1600Button;
+        private readonly ChoicePill size1280Button;
+        private readonly ChoicePill fpsAutoButton;
+        private readonly ChoicePill fps60Button;
+        private readonly ChoicePill fps90Button;
+        private readonly ChoicePill fps120Button;
+        private readonly ChoicePill bitAutoButton;
+        private readonly ChoicePill bit4Button;
+        private readonly ChoicePill bit12Button;
+        private readonly ChoicePill bit16Button;
+        private readonly ChoicePill bit24Button;
+        private readonly ChoicePill codecH264Button;
+        private readonly ChoicePill codecH265Button;
+        private readonly ChoicePill codecAv1Button;
+
+        // Settings page - Audio & Comfort
+        private readonly ChoicePill audioOutputButton;
+        private readonly ChoicePill audioDupButton;
+        private readonly ChoicePill audioMicButton;
+        private readonly ChoicePill audioOffButton;
+        private readonly Label audioDescriptionLabel;
+        private readonly ToggleSwitch turnScreenOffSwitch;
+        private readonly ToggleSwitch stayAwakeSwitch;
+        private readonly ToggleSwitch alwaysOnTopSwitch;
+        private readonly ToggleSwitch borderlessSwitch;
+        private readonly ToggleSwitch uhidKeyboardSwitch;
+
+        // Settings page - System-Tray & Automatik
+        private readonly ToggleSwitch minimizeToTraySwitch;
+        private readonly ToggleSwitch startMinimizedSwitch;
+        private readonly ToggleSwitch autoStartWindowsSwitch;
+        private readonly ToggleSwitch autoMirrorUsbSwitch;
 
         // Updates page
         private readonly Label updateStatusLabel;
@@ -1225,10 +1737,15 @@ namespace YFMirror
         private readonly System.Windows.Forms.Timer pollTimer;
         private readonly System.Windows.Forms.Timer autoUpdateTimer;
 
+        private List<AdbDevice> lastDevices = new List<AdbDevice>();
+        private bool hasInitialDevicePoll;
         private bool pollingDevices;
         private bool checkingUpdates;
         private bool connectingWifi;
         private bool bannerDismissed;
+        private bool trayTipShown;
+        private bool exiting;
+        private bool updatingSettingsUi;
         private string shownDevicesKey = "";
         private string latestReleaseUrl = "https://github.com/" + UpdateChecker.PrimaryRepo + "/releases";
         private bool placeholderActive = true;
@@ -1240,10 +1757,11 @@ namespace YFMirror
             public Control Page;
         }
 
-        public MainForm()
+        public MainForm(bool forceMinimized)
         {
             currentVersion = UpdateChecker.GetCurrentVersion();
-            settings = MirrorSettings.Load();
+            settings = AppSettings.Load();
+            startHidden = forceMinimized || settings.StartMinimized;
             Theme.InitDpi(this);
 
             Text = "YFMirror";
@@ -1252,10 +1770,28 @@ namespace YFMirror
             {
                 Icon = appIcon;
             }
-            ClientSize = new Size(Theme.Px(980), Theme.Px(700));
-            MinimumSize = new Size(Theme.Px(760), Theme.Px(520));
+            ClientSize = new Size(Theme.Px(1000), Theme.Px(740));
+            MinimumSize = new Size(Theme.Px(780), Theme.Px(540));
             StartPosition = FormStartPosition.CenterScreen;
             Theme.Apply(this);
+
+            // --- System-Tray ---
+            trayMenu = new ContextMenuStrip
+            {
+                Renderer = new DarkMenuRenderer(),
+                ShowImageMargin = true,
+                Font = new Font("Segoe UI", 9.5f),
+                BackColor = Theme.Card,
+                ForeColor = Theme.Text
+            };
+            trayIcon = new NotifyIcon
+            {
+                Icon = appIcon ?? SystemIcons.Application,
+                Text = "YFMirror",
+                ContextMenuStrip = trayMenu,
+                Visible = true
+            };
+            trayIcon.DoubleClick += delegate { RestoreFromTray(); };
 
             // --- Seitenleiste ---
             TableLayoutPanel brand = new TableLayoutPanel
@@ -1324,21 +1860,27 @@ namespace YFMirror
 
             devicesEmptyLabel = Theme.Hint(
                 "Suche nach Geräten... Verbinde ein Android-Gerät per USB mit aktiviertem USB-Debugging oder unten per WLAN.",
-                640);
+                660);
             deviceTiles = new TileFlow();
-            actionErrorLabel = Theme.Hint("", 640);
+            actionErrorLabel = Theme.Hint("", 660);
             actionErrorLabel.ForeColor = Theme.Danger;
             actionErrorLabel.Visible = false;
-            activeModeSummaryLabel = Theme.Hint(settings.SummaryText(), 640);
+            activeModeSummaryLabel = Theme.Hint("", 660);
             activeModeSummaryLabel.Margin = Theme.Pad(0, 4, 0, 8);
             refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, PollDevicesAsync);
-            PillButton openDisplaySettingsButton = new PillButton("Anzeige anpassen...", ButtonKind.Secondary, delegate { ShowPage(SettingsPageId); });
+            PillButton openDisplaySettingsButton = new PillButton("Einstellungen öffnen...", ButtonKind.Secondary, delegate
+            {
+                selectedProfileSerial = null;
+                RefreshProfileSelector();
+                RefreshSettingsUi();
+                ShowPage(SettingsPageId);
+            });
 
             // WLAN-Verbindungszeile im YFRemote-Stil
             wifiAddressBox = new TextBox
             {
                 Font = new Font("Segoe UI", 11.5f),
-                BackColor = Theme.Card,
+                BackColor = Theme.Raised,
                 ForeColor = Theme.Muted,
                 BorderStyle = BorderStyle.None,
                 Text = AddressPlaceholder,
@@ -1369,7 +1911,6 @@ namespace YFMirror
                     pe.Graphics.DrawPath(border, path);
                 }
             };
-            wifiAddressBox.BackColor = Theme.Raised;
             wifiAddressBox.GotFocus += delegate
             {
                 if (placeholderActive)
@@ -1416,7 +1957,7 @@ namespace YFMirror
             wifiRow.Controls.Add(addressField, 0, 0);
             wifiRow.Controls.Add(wifiConnectButton, 1, 0);
 
-            wifiStatusLabel = Theme.Hint("", 640);
+            wifiStatusLabel = Theme.Hint("", 660);
             wifiStatusLabel.Visible = false;
 
             Panel devicesPage = CreatePage(
@@ -1432,57 +1973,186 @@ namespace YFMirror
                     Theme.Row(refreshButton, openDisplaySettingsButton)),
                 new Card(
                     "Per WLAN verbinden",
-                    Theme.Hint("Adresse eines Geräts mit aktiviertem WLAN-Debugging eingeben (IP:Port).", 640),
+                    Theme.Hint("Adresse eines Geräts mit aktiviertem WLAN-Debugging eingeben (IP:Port).", 660),
                     wifiRow,
                     wifiStatusLabel));
 
             // --- Seite 2: Einstellungen ---
+            // Card 1: Geraete-Profile & Presets
+            profileSelectorFlow = new TileFlow();
+            profileHintLabel = Theme.Hint("", 660);
+            profileHintLabel.Margin = Theme.Pad(0, 4, 0, 8);
+            resetProfileButton = new PillButton("Auf Standard zurücksetzen", ButtonKind.Danger, ResetSelectedDeviceProfile, true);
+            resetProfileButton.Visible = false;
+
+            PillButton presetStandardBtn = new PillButton("Preset: Standard", ButtonKind.Secondary, delegate { ApplyPreset("standard"); }, true);
+            PillButton presetGamingBtn = new PillButton("Preset: Gaming (120 FPS)", ButtonKind.Secondary, delegate { ApplyPreset("gaming"); }, true);
+            PillButton presetWifiBtn = new PillButton("Preset: WLAN sparsam", ButtonKind.Secondary, delegate { ApplyPreset("wifi"); }, true);
+
+            // Card 2: Anzeige & Vollbild
             fullscreenSwitch = new ToggleSwitch(
                 "Im Vollbild starten",
-                "Öffnet die Spiegelung direkt im Vollbild. Umschalten jederzeit mit F11 oder Alt+F.")
+                "Öffnet die Spiegelung direkt im Vollbild. Umschalten jederzeit mit F11 oder Alt+F.");
+            fullscreenSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.StartFullscreen = fullscreenSwitch.Checked; }); };
+
+            modeLetterboxButton = new ChoicePill("Einpassen", delegate { EditProfile(delegate(MirrorProfile p) { p.Mode = DisplayMode.Letterbox; }); });
+            modeCoverButton = new ChoicePill("Ausfüllen (Zoom)", delegate { EditProfile(delegate(MirrorProfile p) { p.Mode = DisplayMode.Cover; }); });
+            modeStretchedButton = new ChoicePill("Strecken", delegate { EditProfile(delegate(MirrorProfile p) { p.Mode = DisplayMode.Stretched; }); });
+            modeVirtualButton = new ChoicePill("Virtuelles Display", delegate { EditProfile(delegate(MirrorProfile p) { p.Mode = DisplayMode.VirtualDisplay; }); });
+            modeDescriptionLabel = Theme.Hint("", 660);
+            modeDescriptionLabel.Margin = Theme.Pad(0, 2, 0, 4);
+
+            // Card 3: Qualitaet & Video
+            sizeOrigButton = new ChoicePill("Original", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxSize = 0; }); });
+            size1920Button = new ChoicePill("1920p", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxSize = 1920; }); });
+            size1600Button = new ChoicePill("1600p", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxSize = 1600; }); });
+            size1280Button = new ChoicePill("1280p", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxSize = 1280; }); });
+
+            fpsAutoButton = new ChoicePill("Standard", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxFps = 0; }); });
+            fps60Button = new ChoicePill("60 FPS", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxFps = 60; }); });
+            fps90Button = new ChoicePill("90 FPS", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxFps = 90; }); });
+            fps120Button = new ChoicePill("120 FPS", delegate { EditProfile(delegate(MirrorProfile p) { p.MaxFps = 120; }); });
+
+            bitAutoButton = new ChoicePill("Standard (8M)", delegate { EditProfile(delegate(MirrorProfile p) { p.BitrateMbps = 0; }); });
+            bit4Button = new ChoicePill("4 Mbit/s", delegate { EditProfile(delegate(MirrorProfile p) { p.BitrateMbps = 4; }); });
+            bit12Button = new ChoicePill("12 Mbit/s", delegate { EditProfile(delegate(MirrorProfile p) { p.BitrateMbps = 12; }); });
+            bit16Button = new ChoicePill("16 Mbit/s", delegate { EditProfile(delegate(MirrorProfile p) { p.BitrateMbps = 16; }); });
+            bit24Button = new ChoicePill("24 Mbit/s", delegate { EditProfile(delegate(MirrorProfile p) { p.BitrateMbps = 24; }); });
+
+            codecH264Button = new ChoicePill("H.264 (Standard)", delegate { EditProfile(delegate(MirrorProfile p) { p.Codec = VideoCodec.H264; }); });
+            codecH265Button = new ChoicePill("H.265 (HEVC)", delegate { EditProfile(delegate(MirrorProfile p) { p.Codec = VideoCodec.H265; }); });
+            codecAv1Button = new ChoicePill("AV1", delegate { EditProfile(delegate(MirrorProfile p) { p.Codec = VideoCodec.Av1; }); });
+
+            // Card 4: Audio & Komfort
+            audioOutputButton = new ChoicePill("Ausgabe", delegate { EditProfile(delegate(MirrorProfile p) { p.Audio = AudioMode.Output; }); });
+            audioDupButton = new ChoicePill("Duplizieren", delegate { EditProfile(delegate(MirrorProfile p) { p.Audio = AudioMode.Duplicate; }); });
+            audioMicButton = new ChoicePill("Mikrofon", delegate { EditProfile(delegate(MirrorProfile p) { p.Audio = AudioMode.Mic; }); });
+            audioOffButton = new ChoicePill("Aus", delegate { EditProfile(delegate(MirrorProfile p) { p.Audio = AudioMode.Off; }); });
+            audioDescriptionLabel = Theme.Hint("", 660);
+            audioDescriptionLabel.Margin = Theme.Pad(0, 0, 0, 12);
+
+            turnScreenOffSwitch = new ToggleSwitch(
+                "Handy-Display beim Spiegeln ausschalten",
+                "Schaltet den Bildschirm des Android-Geräts aus (spart Akku & schont OLED; mit Alt+O umschaltbar).");
+            turnScreenOffSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.TurnScreenOff = turnScreenOffSwitch.Checked; }); };
+
+            stayAwakeSwitch = new ToggleSwitch(
+                "Gerät wach halten",
+                "Verhindert automatisches Sperren während das Gerät per USB verbunden ist (--stay-awake).");
+            stayAwakeSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.StayAwake = stayAwakeSwitch.Checked; }); };
+
+            alwaysOnTopSwitch = new ToggleSwitch(
+                "Fenster immer im Vordergrund",
+                "Hält das Spiegelungsfenster über anderen Fenstern (--always-on-top).");
+            alwaysOnTopSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.AlwaysOnTop = alwaysOnTopSwitch.Checked; }); };
+
+            borderlessSwitch = new ToggleSwitch(
+                "Rahmenloses Fenster",
+                "Blendet Titelleiste und Fensterrahmen aus (--window-borderless).");
+            borderlessSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.Borderless = borderlessSwitch.Checked; }); };
+
+            uhidKeyboardSwitch = new ToggleSwitch(
+                "Physische Tastatur (UHID)",
+                "Simuliert eine echte USB-Tastatur für korrektes deutsches Tastaturlayout und Umlaute (--keyboard=uhid).");
+            uhidKeyboardSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.UhidKeyboard = uhidKeyboardSwitch.Checked; }); };
+
+            // Card 5: System-Tray & Automatik
+            minimizeToTraySwitch = new ToggleSwitch(
+                "Beim Schließen ins System-Tray minimieren",
+                "Klick auf X versteckt YFMirror im Infobereich statt die App zu beenden. Komplett beenden über das Tray-Menü.");
+            minimizeToTraySwitch.CheckedChanged += delegate
             {
-                Checked = settings.StartFullscreen
-            };
-            fullscreenSwitch.Click += delegate
-            {
-                settings.StartFullscreen = fullscreenSwitch.Checked;
+                if (updatingSettingsUi) return;
+                settings.MinimizeToTray = minimizeToTraySwitch.Checked;
                 settings.Save();
+            };
+
+            startMinimizedSwitch = new ToggleSwitch(
+                "Minimiert im System-Tray starten",
+                "Startet YFMirror lautlos im Hintergrund im Infobereich (ideal zusammen mit Auto-Spiegeln).");
+            startMinimizedSwitch.CheckedChanged += delegate
+            {
+                if (updatingSettingsUi) return;
+                settings.StartMinimized = startMinimizedSwitch.Checked;
+                settings.Save();
+            };
+
+            autoStartWindowsSwitch = new ToggleSwitch(
+                "Mit Windows starten",
+                "Startet YFMirror automatisch bei der Windows-Anmeldung minimiert im System-Tray.");
+            autoStartWindowsSwitch.CheckedChanged += delegate
+            {
+                if (updatingSettingsUi) return;
+                if (!AppSettings.SetWindowsAutoStart(autoStartWindowsSwitch.Checked))
+                {
+                    updatingSettingsUi = true;
+                    autoStartWindowsSwitch.Checked = AppSettings.IsWindowsAutoStartEnabled();
+                    updatingSettingsUi = false;
+                }
+            };
+
+            autoMirrorUsbSwitch = new ToggleSwitch(
+                "USB-Geräte automatisch spiegeln",
+                "Startet die Spiegelung automatisch mit dem passenden Profil, sobald ein autorisiertes Android-Gerät per USB angesteckt wird.");
+            autoMirrorUsbSwitch.CheckedChanged += delegate
+            {
+                if (updatingSettingsUi) return;
+                settings.AutoMirrorUsb = autoMirrorUsbSwitch.Checked;
+                settings.Save();
+                RebuildTrayMenu();
                 RefreshSettingsUi();
             };
 
-            Label modeHeading = new Label
-            {
-                AutoSize = true,
-                Font = new Font("Segoe UI Semibold", 9.5f),
-                ForeColor = Theme.Text,
-                Text = "Anzeigemodus (gegen schwarze Balken)",
-                Margin = Theme.Pad(0, 4, 0, 8)
-            };
-
-            modeLetterboxButton = new ChoicePill("Einpassen", delegate { SelectDisplayMode(DisplayMode.Letterbox); });
-            modeCoverButton = new ChoicePill("Ausfüllen (Zoom)", delegate { SelectDisplayMode(DisplayMode.Cover); });
-            modeStretchedButton = new ChoicePill("Strecken", delegate { SelectDisplayMode(DisplayMode.Stretched); });
-            modeVirtualButton = new ChoicePill("Virtuelles Display", delegate { SelectDisplayMode(DisplayMode.VirtualDisplay); });
-            modeDescriptionLabel = Theme.Hint("", 640);
-            modeDescriptionLabel.Margin = Theme.Pad(0, 2, 0, 4);
-
             Panel settingsPage = CreatePage(
                 "Einstellungen",
-                "Vollbild, Anzeigemodus gegen schwarze Balken und Tastenkürzel im Spiegelungsfenster.",
+                "Geräte-Profile, Videoqualität, Audio, Komfort-Optionen und System-Tray-Verhalten.",
+                new Card(
+                    "Geräte-Profil & Schnell-Presets",
+                    Theme.Hint("Wähle „Standard“ für alle Geräte oder ein einzelnes Gerät für eigene Einstellungen (z. B. Handy im Fenster, Tablet im Vollbild).", 660),
+                    profileSelectorFlow,
+                    profileHintLabel,
+                    Theme.Row(presetStandardBtn, presetGamingBtn, presetWifiBtn, resetProfileButton)),
                 new Card(
                     "Anzeige & Vollbild",
                     fullscreenSwitch,
-                    modeHeading,
+                    Theme.FieldLabel("Anzeigemodus (gegen schwarze Balken)"),
                     Theme.Row(modeCoverButton, modeLetterboxButton, modeStretchedButton, modeVirtualButton),
                     modeDescriptionLabel),
+                new Card(
+                    "Qualität & Video",
+                    Theme.FieldLabel("Maximale Auflösung"),
+                    Theme.Row(sizeOrigButton, size1920Button, size1600Button, size1280Button),
+                    Theme.FieldLabel("Bildrate (FPS-Limit)"),
+                    Theme.Row(fpsAutoButton, fps60Button, fps90Button, fps120Button),
+                    Theme.FieldLabel("Video-Bitrate"),
+                    Theme.Row(bitAutoButton, bit4Button, bit12Button, bit16Button, bit24Button),
+                    Theme.FieldLabel("Video-Codec"),
+                    Theme.Row(codecH264Button, codecH265Button, codecAv1Button)),
+                new Card(
+                    "Audio & Komfort",
+                    Theme.FieldLabel("Audio-Weiterleitung"),
+                    Theme.Row(audioOutputButton, audioDupButton, audioMicButton, audioOffButton),
+                    audioDescriptionLabel,
+                    turnScreenOffSwitch,
+                    stayAwakeSwitch,
+                    alwaysOnTopSwitch,
+                    borderlessSwitch,
+                    uhidKeyboardSwitch),
+                new Card(
+                    "System-Tray & Automatik",
+                    minimizeToTraySwitch,
+                    startMinimizedSwitch,
+                    autoStartWindowsSwitch,
+                    autoMirrorUsbSwitch),
                 new Card(
                     "Tastenkürzel im Spiegelungsfenster",
                     Theme.Hint(
                         "F11  oder  Alt + F  –  Vollbild umschalten\r\n" +
                         "Strg + Mausrad  oder  Alt + + / -  –  Live zoomen (100 % bis 400 %)\r\n" +
                         "Alt + 0  –  Zoom zurücksetzen (100 %)\r\n" +
-                        "Alt + A  –  Anzeigemodus wechseln (Einpassen → Ausfüllen → Strecken)",
-                        640)));
+                        "Alt + A  –  Anzeigemodus wechseln (Einpassen → Ausfüllen → Strecken)\r\n" +
+                        "Alt + O  /  Alt + Shift + O  –  Handy-Display aus / wieder an",
+                        660)));
 
             // --- Seite 3: Updates ---
             updateStatusLabel = new Label
@@ -1495,7 +2165,7 @@ namespace YFMirror
             };
             updateDetailLabel = Theme.Hint(
                 "Installierte Version: " + UpdateChecker.FormatDisplayVersion(currentVersion),
-                640);
+                660);
 
             downloadUpdateButton = new PillButton("Neue Version öffnen", ButtonKind.Primary, OpenLatestRelease);
             downloadUpdateButton.Visible = false;
@@ -1513,8 +2183,8 @@ namespace YFMirror
                 new Card(
                     "Über YFMirror",
                     Theme.Hint(
-                        "YFMirror basiert auf scrcpy (Apache-2.0) mit eigener YF-Oberfläche im Stil von YFRemote und schwarzem Display-Padding.",
-                        640)));
+                        "YFMirror basiert auf scrcpy (Apache-2.0) mit eigener YF-Oberfläche im Stil von YFRemote, Geräte-Profilen, System-Tray-Modus und schwarzem Display-Padding.",
+                        660)));
 
             // --- Content + Navigation zusammenbauen ---
             Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
@@ -1554,7 +2224,6 @@ namespace YFMirror
             };
             sidebar.Controls.Add(navigation);
 
-            // Fill zuerst, damit die Seitenleiste ihren Platz sauber einnimmt
             Controls.Add(content);
             Controls.Add(sidebar);
 
@@ -1564,9 +2233,17 @@ namespace YFMirror
             autoUpdateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
             autoUpdateTimer.Tick += delegate { CheckUpdatesAsync(); };
 
+            RefreshProfileSelector();
             RefreshSettingsUi();
+            RebuildTrayMenu();
             ShowPage(DevicesPageId);
             ActiveControl = devicesNavButton;
+
+            if (startHidden)
+            {
+                WindowState = FormWindowState.Minimized;
+                ShowInTaskbar = false;
+            }
 
             Shown += delegate
             {
@@ -1574,6 +2251,10 @@ namespace YFMirror
                 pollTimer.Start();
                 CheckUpdatesAsync();
                 autoUpdateTimer.Start();
+                if (startHidden)
+                {
+                    Hide();
+                }
             };
         }
 
@@ -1583,14 +2264,118 @@ namespace YFMirror
             Theme.FitToWorkingArea(this);
         }
 
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!exiting && e.CloseReason == CloseReason.UserClosing && settings.MinimizeToTray)
+            {
+                e.Cancel = true;
+                ShowInTaskbar = false;
+                Hide();
+                if (!trayTipShown)
+                {
+                    trayTipShown = true;
+                    try
+                    {
+                        trayIcon.ShowBalloonTip(
+                            2500,
+                            "YFMirror läuft im Hintergrund",
+                            "Klicke auf das Symbol im Infobereich zum Öffnen oder Beenden.",
+                            ToolTipIcon.Info);
+                    }
+                    catch
+                    {
+                    }
+                }
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
                 if (pollTimer != null) pollTimer.Dispose();
                 if (autoUpdateTimer != null) autoUpdateTimer.Dispose();
+                if (trayIcon != null)
+                {
+                    trayIcon.Visible = false;
+                    trayIcon.Dispose();
+                }
+                if (trayMenu != null) trayMenu.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        private void RestoreFromTray()
+        {
+            ShowInTaskbar = true;
+            Show();
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+            }
+            Activate();
+        }
+
+        private void ExitApp()
+        {
+            exiting = true;
+            Close();
+        }
+
+        private void RebuildTrayMenu()
+        {
+            trayMenu.Items.Clear();
+
+            ToolStripMenuItem openItem = new ToolStripMenuItem("YFMirror öffnen", null, delegate { RestoreFromTray(); });
+            openItem.Font = new Font(trayMenu.Font, FontStyle.Bold);
+            trayMenu.Items.Add(openItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+
+            int readyCount = 0;
+            foreach (AdbDevice device in lastDevices)
+            {
+                if (!device.IsReady) continue;
+                readyCount++;
+                AdbDevice captured = device;
+                string label = captured.DisplayName + " (" + captured.ConnectionLabel + ")";
+                trayMenu.Items.Add(new ToolStripMenuItem(label, null, delegate { StartMirror(captured); }));
+            }
+            if (readyCount == 0)
+            {
+                ToolStripMenuItem noneItem = new ToolStripMenuItem("Kein Gerät bereit") { Enabled = false };
+                trayMenu.Items.Add(noneItem);
+            }
+
+            trayMenu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem autoUsbItem = new ToolStripMenuItem("Auto-Spiegeln (USB)")
+            {
+                Checked = settings.AutoMirrorUsb
+            };
+            autoUsbItem.Click += delegate
+            {
+                settings.AutoMirrorUsb = !settings.AutoMirrorUsb;
+                settings.Save();
+                RefreshSettingsUi();
+                RebuildTrayMenu();
+            };
+            trayMenu.Items.Add(autoUsbItem);
+
+            trayMenu.Items.Add(new ToolStripMenuItem("Einstellungen", null, delegate
+            {
+                RestoreFromTray();
+                ShowPage(SettingsPageId);
+            }));
+
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(new ToolStripMenuItem("Beenden", null, delegate { ExitApp(); }));
+
+            string tip = readyCount == 0
+                ? "YFMirror – Kein Gerät bereit"
+                : readyCount == 1 ? "YFMirror – 1 Gerät bereit" : "YFMirror – " + readyCount + " Geräte bereit";
+            trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         }
 
         private static Icon ExtractAppIcon()
@@ -1655,7 +2440,7 @@ namespace YFMirror
                 FlatStyle = FlatStyle.System,
                 Margin = new Padding(0)
             };
-            Label subtitleLabel = Theme.Hint(subtitle, 640);
+            Label subtitleLabel = Theme.Hint(subtitle, 660);
             subtitleLabel.Margin = Theme.Pad(0, 0, 0, 16);
 
             Control[] all = new Control[controls.Length + 2];
@@ -1706,7 +2491,6 @@ namespace YFMirror
                 try
                 {
                     string output = RunProcessCapture(ToolPath("adb"), "devices -l");
-                    // Explizites char[] wegen .NET Framework 4 Kompatibilitaet unter Mono mcs
                     string[] lines = output.Split(new char[] { '\n' });
                     foreach (string rawLine in lines)
                     {
@@ -1752,6 +2536,7 @@ namespace YFMirror
         {
             if (adbError != null)
             {
+                lastDevices = new List<AdbDevice>();
                 sidebarStatusLabel.Text = "●  ADB nicht gefunden";
                 sidebarStatusLabel.ForeColor = Theme.Danger;
                 sidebarCountLabel.Text = "Keine Abfrage möglich";
@@ -1760,11 +2545,40 @@ namespace YFMirror
                 devicesEmptyLabel.Text = adbError;
                 devicesEmptyLabel.ForeColor = Theme.Danger;
                 devicesEmptyLabel.Visible = true;
-                ReplaceTiles(new List<AdbDevice>());
+                ReplaceTiles(lastDevices);
+                RebuildTrayMenu();
                 shownDevicesKey = "__error__";
                 return;
             }
 
+            // Bekannte Namen fuer Geraete-Profile aktuell halten
+            foreach (AdbDevice d in devices)
+            {
+                if (!string.IsNullOrEmpty(d.DisplayName))
+                {
+                    settings.DeviceNames[d.Serial] = d.DisplayName;
+                }
+            }
+
+            // Auto-Spiegeln fuer neu angesteckte bereite USB-Geraete
+            HashSet<string> currentReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<AdbDevice> newlyAttachedUsb = new List<AdbDevice>();
+            foreach (AdbDevice d in devices)
+            {
+                if (d.IsReady && !d.IsWireless)
+                {
+                    currentReadyUsb.Add(d.Serial);
+                    if (hasInitialDevicePoll && !knownReadyUsb.Contains(d.Serial))
+                    {
+                        newlyAttachedUsb.Add(d);
+                    }
+                }
+            }
+            knownReadyUsb.Clear();
+            foreach (string s in currentReadyUsb) knownReadyUsb.Add(s);
+            hasInitialDevicePoll = true;
+
+            lastDevices = devices;
             int count = devices.Count;
             sidebarStatusLabel.Text = "●  ADB bereit";
             sidebarStatusLabel.ForeColor = count > 0 ? Theme.Success : Theme.Accent;
@@ -1778,13 +2592,26 @@ namespace YFMirror
             devicesEmptyLabel.Visible = count == 0;
 
             List<string> keys = new List<string>();
-            foreach (AdbDevice d in devices) keys.Add(d.Key);
+            foreach (AdbDevice d in devices)
+            {
+                keys.Add(d.Key + "|" + (settings.HasDeviceProfile(d.Serial) ? "1" : "0"));
+            }
             string newKey = string.Join("\n", keys.ToArray());
 
             if (newKey != shownDevicesKey)
             {
                 shownDevicesKey = newKey;
                 ReplaceTiles(devices);
+                RefreshProfileSelector();
+                RebuildTrayMenu();
+            }
+
+            if (settings.AutoMirrorUsb && newlyAttachedUsb.Count > 0)
+            {
+                foreach (AdbDevice d in newlyAttachedUsb)
+                {
+                    StartMirror(d);
+                }
             }
         }
 
@@ -1799,7 +2626,15 @@ namespace YFMirror
             foreach (AdbDevice device in devices)
             {
                 AdbDevice captured = device;
-                DeviceTile tile = new DeviceTile(captured, delegate { StartMirror(captured); });
+                bool custom = settings.HasDeviceProfile(captured.Serial);
+                DeviceTile tile = new DeviceTile(
+                    captured,
+                    custom,
+                    delegate { StartMirror(captured); },
+                    delegate
+                    {
+                        OpenProfileSettingsFor(captured.Serial, captured.DisplayName);
+                    });
                 deviceTiles.Controls.Add(tile);
             }
 
@@ -1811,22 +2646,215 @@ namespace YFMirror
             }
         }
 
-        private void SelectDisplayMode(DisplayMode mode)
+        private void OpenProfileSettingsFor(string serial, string displayName)
         {
-            settings.Mode = mode;
-            settings.Save();
+            if (!string.IsNullOrEmpty(displayName))
+            {
+                settings.DeviceNames[serial] = displayName;
+            }
+            selectedProfileSerial = serial;
+            RefreshProfileSelector();
             RefreshSettingsUi();
+            ShowPage(SettingsPageId);
+        }
+
+        private string FriendlyNameForSerial(string serial)
+        {
+            string name;
+            if (settings.DeviceNames.TryGetValue(serial, out name) && !string.IsNullOrEmpty(name))
+            {
+                return name;
+            }
+            foreach (AdbDevice d in lastDevices)
+            {
+                if (string.Equals(d.Serial, serial, StringComparison.OrdinalIgnoreCase))
+                {
+                    return d.DisplayName;
+                }
+            }
+            return serial;
+        }
+
+        private void RefreshProfileSelector()
+        {
+            profileSelectorFlow.SuspendLayout();
+            List<Control> old = new List<Control>();
+            foreach (Control c in profileSelectorFlow.Controls) old.Add(c);
+            profileSelectorFlow.Controls.Clear();
+            foreach (Control c in old) c.Dispose();
+
+            ChoicePill defaultPill = new ChoicePill("Standard (alle Geräte)", delegate
+            {
+                selectedProfileSerial = null;
+                RefreshProfileSelector();
+                RefreshSettingsUi();
+            })
+            {
+                Selected = (selectedProfileSerial == null)
+            };
+            profileSelectorFlow.Controls.Add(defaultPill);
+
+            // Alle verbundenen + gespeicherten Geraete sammeln
+            List<string> serials = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (AdbDevice d in lastDevices)
+            {
+                if (seen.Add(d.Serial)) serials.Add(d.Serial);
+            }
+            foreach (string savedSerial in settings.DeviceProfiles.Keys)
+            {
+                if (seen.Add(savedSerial)) serials.Add(savedSerial);
+            }
+            if (selectedProfileSerial != null && seen.Add(selectedProfileSerial))
+            {
+                serials.Add(selectedProfileSerial);
+            }
+
+            foreach (string serial in serials)
+            {
+                string captured = serial;
+                string label = FriendlyNameForSerial(captured);
+                if (settings.HasDeviceProfile(captured))
+                {
+                    label += " •";
+                }
+                ChoicePill pill = new ChoicePill(label, delegate
+                {
+                    selectedProfileSerial = captured;
+                    RefreshProfileSelector();
+                    RefreshSettingsUi();
+                })
+                {
+                    Selected = string.Equals(selectedProfileSerial, captured, StringComparison.OrdinalIgnoreCase)
+                };
+                profileSelectorFlow.Controls.Add(pill);
+            }
+
+            profileSelectorFlow.ResumeLayout(true);
+            if (profileSelectorFlow.Parent != null)
+            {
+                profileSelectorFlow.Parent.PerformLayout();
+            }
+        }
+
+        private MirrorProfile GetEditingProfileForRead()
+        {
+            return settings.GetEffectiveProfile(selectedProfileSerial);
+        }
+
+        private void EditProfile(Action<MirrorProfile> mutator)
+        {
+            if (updatingSettingsUi) return;
+            bool wasCustom = settings.HasDeviceProfile(selectedProfileSerial);
+            MirrorProfile target = selectedProfileSerial == null
+                ? settings.DefaultProfile
+                : settings.GetOrCreateDeviceProfile(selectedProfileSerial, FriendlyNameForSerial(selectedProfileSerial));
+            mutator(target);
+            settings.Save();
+            if (selectedProfileSerial != null && !wasCustom)
+            {
+                RefreshProfileSelector();
+                shownDevicesKey = "";
+                ReplaceTiles(lastDevices);
+            }
+            RefreshSettingsUi();
+        }
+
+        private void ApplyPreset(string preset)
+        {
+            EditProfile(delegate(MirrorProfile p) { p.ApplyPreset(preset); });
+        }
+
+        private void ResetSelectedDeviceProfile()
+        {
+            if (selectedProfileSerial == null) return;
+            settings.RemoveDeviceProfile(selectedProfileSerial);
+            settings.Save();
+            RefreshProfileSelector();
+            RefreshSettingsUi();
+            shownDevicesKey = "";
+            ReplaceTiles(lastDevices);
         }
 
         private void RefreshSettingsUi()
         {
-            fullscreenSwitch.Checked = settings.StartFullscreen;
-            modeLetterboxButton.Selected = settings.Mode == DisplayMode.Letterbox;
-            modeCoverButton.Selected = settings.Mode == DisplayMode.Cover;
-            modeStretchedButton.Selected = settings.Mode == DisplayMode.Stretched;
-            modeVirtualButton.Selected = settings.Mode == DisplayMode.VirtualDisplay;
-            modeDescriptionLabel.Text = settings.ModeDescription();
-            activeModeSummaryLabel.Text = settings.SummaryText();
+            updatingSettingsUi = true;
+            try
+            {
+                MirrorProfile p = GetEditingProfileForRead();
+
+                if (selectedProfileSerial == null)
+                {
+                    profileHintLabel.Text = "Standardprofil – gilt für alle Geräte ohne eigenes Profil. Aktuell: " + p.SummaryText();
+                    resetProfileButton.Visible = false;
+                }
+                else
+                {
+                    string name = FriendlyNameForSerial(selectedProfileSerial);
+                    bool custom = settings.HasDeviceProfile(selectedProfileSerial);
+                    profileHintLabel.Text = custom
+                        ? "Eigenes Profil für " + name + " (" + selectedProfileSerial + ") – überschreibt die Standardwerte."
+                        : name + " nutzt derzeit noch das Standardprofil. Sobald du unten etwas änderst, wird ein eigenes Profil gespeichert.";
+                    resetProfileButton.Visible = custom;
+                }
+
+                // Anzeige & Vollbild
+                fullscreenSwitch.Checked = p.StartFullscreen;
+                modeLetterboxButton.Selected = p.Mode == DisplayMode.Letterbox;
+                modeCoverButton.Selected = p.Mode == DisplayMode.Cover;
+                modeStretchedButton.Selected = p.Mode == DisplayMode.Stretched;
+                modeVirtualButton.Selected = p.Mode == DisplayMode.VirtualDisplay;
+                modeDescriptionLabel.Text = p.ModeDescription();
+
+                // Video
+                sizeOrigButton.Selected = p.MaxSize == 0;
+                size1920Button.Selected = p.MaxSize == 1920;
+                size1600Button.Selected = p.MaxSize == 1600;
+                size1280Button.Selected = p.MaxSize == 1280;
+
+                fpsAutoButton.Selected = p.MaxFps == 0;
+                fps60Button.Selected = p.MaxFps == 60;
+                fps90Button.Selected = p.MaxFps == 90;
+                fps120Button.Selected = p.MaxFps == 120;
+
+                bitAutoButton.Selected = p.BitrateMbps == 0;
+                bit4Button.Selected = p.BitrateMbps == 4;
+                bit12Button.Selected = p.BitrateMbps == 12;
+                bit16Button.Selected = p.BitrateMbps == 16;
+                bit24Button.Selected = p.BitrateMbps == 24;
+
+                codecH264Button.Selected = p.Codec == VideoCodec.H264;
+                codecH265Button.Selected = p.Codec == VideoCodec.H265;
+                codecAv1Button.Selected = p.Codec == VideoCodec.Av1;
+
+                // Audio & Komfort
+                audioOutputButton.Selected = p.Audio == AudioMode.Output;
+                audioDupButton.Selected = p.Audio == AudioMode.Duplicate;
+                audioMicButton.Selected = p.Audio == AudioMode.Mic;
+                audioOffButton.Selected = p.Audio == AudioMode.Off;
+                audioDescriptionLabel.Text = p.AudioDescription();
+
+                turnScreenOffSwitch.Checked = p.TurnScreenOff;
+                stayAwakeSwitch.Checked = p.StayAwake;
+                alwaysOnTopSwitch.Checked = p.AlwaysOnTop;
+                borderlessSwitch.Checked = p.Borderless;
+                uhidKeyboardSwitch.Checked = p.UhidKeyboard;
+
+                // Tray & Automatik
+                minimizeToTraySwitch.Checked = settings.MinimizeToTray;
+                startMinimizedSwitch.Checked = settings.StartMinimized;
+                autoStartWindowsSwitch.Checked = AppSettings.IsWindowsAutoStartEnabled();
+                autoMirrorUsbSwitch.Checked = settings.AutoMirrorUsb;
+
+                // Zusammenfassung auf Geraete-Seite
+                string summary = "Standard: " + settings.DefaultProfile.SummaryText();
+                if (settings.AutoMirrorUsb) summary += " · Auto-USB an";
+                activeModeSummaryLabel.Text = summary;
+            }
+            finally
+            {
+                updatingSettingsUi = false;
+            }
         }
 
         private void StartMirror(AdbDevice device)
@@ -1841,7 +2869,8 @@ namespace YFMirror
 
             try
             {
-                string args = settings.BuildScrcpyArgs(device);
+                MirrorProfile profile = settings.GetEffectiveProfile(device.Serial);
+                string args = profile.BuildScrcpyArgs(device);
                 Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
                 {
                     UseShellExecute = false,
@@ -2009,13 +3038,95 @@ namespace YFMirror
             }
         }
 
-        [STAThread]
-        private static void Main()
+        private static int RunSelfTest()
         {
+            try
+            {
+                // 1. Backwards-compatible parse of legacy flat settings.ini
+                AppSettings legacy = AppSettings.ParseIni("display_mode=virtual\r\nfullscreen=true\r\n");
+                if (legacy.DefaultProfile.Mode != DisplayMode.VirtualDisplay || !legacy.DefaultProfile.StartFullscreen)
+                    throw new Exception("Legacy parse failed");
+
+                // 2. Round-trip serialization with device overrides + tray flags
+                AppSettings s = new AppSettings();
+                s.MinimizeToTray = false;
+                s.StartMinimized = true;
+                s.AutoMirrorUsb = true;
+                s.DefaultProfile.ApplyPreset("gaming");
+                MirrorProfile dev = s.GetOrCreateDeviceProfile("R5CR12345", "Galaxy Tab S7");
+                dev.Mode = DisplayMode.Letterbox;
+                dev.StartFullscreen = true;
+                dev.MaxSize = 1600;
+                dev.Audio = AudioMode.Duplicate;
+                dev.TurnScreenOff = true;
+                dev.AlwaysOnTop = true;
+                dev.Borderless = true;
+
+                AppSettings loaded = AppSettings.ParseIni(s.SerializeIni());
+                if (loaded.MinimizeToTray || !loaded.StartMinimized || !loaded.AutoMirrorUsb)
+                    throw new Exception("Tray settings roundtrip failed");
+                if (loaded.DefaultProfile.MaxFps != 120 || loaded.DefaultProfile.BitrateMbps != 16 || loaded.DefaultProfile.Codec != VideoCodec.H265)
+                    throw new Exception("Default profile roundtrip failed");
+                if (!loaded.HasDeviceProfile("R5CR12345"))
+                    throw new Exception("Device profile missing after roundtrip");
+                MirrorProfile loadedDev = loaded.GetEffectiveProfile("R5CR12345");
+                if (loadedDev.Mode != DisplayMode.Letterbox || loadedDev.Audio != AudioMode.Duplicate || !loadedDev.TurnScreenOff || !loadedDev.Borderless)
+                    throw new Exception("Device profile fields mismatch");
+
+                // 3. CLI argument generation
+                AdbDevice d = new AdbDevice { Serial = "R5CR12345", State = "device", DisplayName = "Galaxy Tab S7" };
+                string args = loadedDev.BuildScrcpyArgs(d);
+                string[] expected = new string[]
+                {
+                    "--fullscreen", "--always-on-top", "--window-borderless",
+                    "--render-fit=letterbox", "--max-size=1600", "--max-fps=120",
+                    "--video-bit-rate=16M", "--video-codec=h265",
+                    "--audio-source=playback --audio-dup", "--turn-screen-off",
+                    "--stay-awake", "--keyboard=uhid"
+                };
+                foreach (string flag in expected)
+                {
+                    if (args.IndexOf(flag, StringComparison.Ordinal) < 0)
+                        throw new Exception("Missing flag: " + flag + " in " + args);
+                }
+
+                // 4. Version comparison
+                if (!UpdateChecker.IsNewerVersion("v4.2", "4.1") || UpdateChecker.IsNewerVersion("v4.1", "4.1"))
+                    throw new Exception("UpdateChecker comparison failed");
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "yfmirror-selftest-error.txt"), ex.ToString());
+                return 1;
+            }
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            bool forceMinimized = false;
+            if (args != null)
+            {
+                foreach (string arg in args)
+                {
+                    if (string.Equals(arg, "--selftest", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return RunSelfTest();
+                    }
+                    if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))
+                    {
+                        forceMinimized = true;
+                    }
+                }
+            }
+
             Theme.EnableDpiAwareness();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            Application.Run(new MainForm(forceMinimized));
+            return 0;
         }
     }
 }
