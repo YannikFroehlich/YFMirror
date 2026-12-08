@@ -1573,8 +1573,10 @@ namespace YFMirror
             }
 
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SuspendLayout();
             Text = device.DisplayName;
             AutoSize = true;
+            Size = GetPreferredSize(Size.Empty);
             Margin = Theme.Pad(0, 0, 14, 14);
             BackColor = Theme.Raised;
 
@@ -1587,20 +1589,22 @@ namespace YFMirror
                 Enabled = device.IsWireless || device.IsReady,
                 Margin = new Padding(0)
             };
-            Controls.Add(wifiActionButton);
 
             profileButton = new PillButton("Profil", ButtonKind.Secondary, onConfigureProfile, true)
             {
                 Margin = new Padding(0)
             };
-            Controls.Add(profileButton);
 
             actionButton = new PillButton("Spiegeln", ButtonKind.Primary, onStart, true)
             {
                 Enabled = device.IsReady,
                 Margin = new Padding(0)
             };
+
+            Controls.Add(wifiActionButton);
+            Controls.Add(profileButton);
             Controls.Add(actionButton);
+            ResumeLayout(true);
 
             if (device.IsReady)
             {
@@ -1638,6 +1642,10 @@ namespace YFMirror
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
+            if (actionButton == null || profileButton == null || wifiActionButton == null)
+            {
+                return;
+            }
             int inset = Theme.Px(14);
             int gap = Theme.Px(6);
             Size startSize = actionButton.GetPreferredSize(Size.Empty);
@@ -2559,7 +2567,11 @@ namespace YFMirror
             actionErrorLabel.Visible = false;
             activeModeSummaryLabel = Theme.Hint("", 660);
             activeModeSummaryLabel.Margin = Theme.Pad(0, 4, 0, 8);
-            refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, PollDevicesAsync);
+            refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, delegate
+            {
+                shownDevicesKey = "";
+                PollDevicesAsync();
+            });
             PillButton openDisplaySettingsButton = new PillButton("Einstellungen öffnen...", ButtonKind.Secondary, delegate
             {
                 selectedProfileSerial = null;
@@ -3457,8 +3469,8 @@ namespace YFMirror
 
             if (newKey != shownDevicesKey)
             {
-                shownDevicesKey = newKey;
                 ReplaceTiles(devices);
+                shownDevicesKey = newKey;
                 RefreshProfileSelector();
                 RefreshAppsDeviceSelector();
                 RefreshPinnedAppsUi();
@@ -3477,33 +3489,43 @@ namespace YFMirror
         private void ReplaceTiles(List<AdbDevice> devices)
         {
             deviceTiles.SuspendLayout();
-            List<Control> oldControls = new List<Control>();
-            foreach (Control c in deviceTiles.Controls) oldControls.Add(c);
-            deviceTiles.Controls.Clear();
-            foreach (Control c in oldControls) c.Dispose();
-
-            foreach (AdbDevice device in devices)
+            try
             {
-                AdbDevice captured = device;
-                bool custom = settings.HasDeviceProfile(captured.Serial);
-                DeviceTile tile = new DeviceTile(
-                    captured,
-                    custom,
-                    delegate { StartMirror(captured); },
-                    delegate { OpenProfileSettingsFor(captured.Serial, captured.DisplayName); },
-                    delegate
-                    {
-                        if (captured.IsWireless) DisconnectWifiDeviceAsync(captured);
-                        else SwitchDeviceToWifiAsync(captured);
-                    });
-                deviceTiles.Controls.Add(tile);
-            }
+                List<Control> oldControls = new List<Control>();
+                foreach (Control c in deviceTiles.Controls) oldControls.Add(c);
+                deviceTiles.Controls.Clear();
+                foreach (Control c in oldControls) c.Dispose();
 
-            deviceTiles.Visible = devices.Count > 0;
-            deviceTiles.ResumeLayout(true);
+                foreach (AdbDevice device in devices)
+                {
+                    AdbDevice captured = device;
+                    bool custom = settings.HasDeviceProfile(captured.Serial);
+                    DeviceTile tile = new DeviceTile(
+                        captured,
+                        custom,
+                        delegate { StartMirror(captured); },
+                        delegate { OpenProfileSettingsFor(captured.Serial, captured.DisplayName); },
+                        delegate
+                        {
+                            if (captured.IsWireless) DisconnectWifiDeviceAsync(captured);
+                            else SwitchDeviceToWifiAsync(captured);
+                        });
+                    deviceTiles.Controls.Add(tile);
+                }
+
+                deviceTiles.Visible = devices.Count > 0;
+            }
+            finally
+            {
+                deviceTiles.ResumeLayout(true);
+            }
             if (deviceTiles.Parent != null)
             {
                 deviceTiles.Parent.PerformLayout();
+                if (deviceTiles.Parent.Parent != null)
+                {
+                    deviceTiles.Parent.Parent.PerformLayout();
+                }
             }
         }
 
@@ -4751,6 +4773,28 @@ namespace YFMirror
                 string fakeSums = actualSha + "  YFMirror-win64-v4.1-custom.8.zip\n";
                 if (UpdateChecker.ParseSha256ForAsset(fakeSums, "YFMirror-win64-v4.1-custom.8.zip") != actualSha)
                     throw new Exception("ParseSha256ForAsset failed");
+
+                // 9. UI smoke test: DeviceTile construction & layout for USB and Wi-Fi devices
+                using (TileFlow testFlow = new TileFlow { Size = new Size(760, 200) })
+                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }))
+                using (DeviceTile wifiTile = new DeviceTile(
+                    new AdbDevice { Serial = "192.168.178.42:5555", State = "device", DisplayName = "SM T970", IsWireless = true },
+                    false, delegate { }, delegate { }, delegate { }))
+                {
+                    testFlow.Controls.Add(usbTile);
+                    testFlow.Controls.Add(wifiTile);
+                    testFlow.PerformLayout();
+                    if (usbTile.Width <= 0 || usbTile.Height <= 0 || wifiTile.Width <= 0 || wifiTile.Height <= 0)
+                        throw new Exception("DeviceTile collapsed to zero size");
+                    if (usbTile.Controls.Count != 3 || wifiTile.Controls.Count != 3)
+                        throw new Exception("DeviceTile missing action buttons");
+                    for (int i = 0; i < usbTile.Controls.Count; i++)
+                    {
+                        Control btn = usbTile.Controls[i];
+                        if (btn.Width <= 0 || btn.Height <= 0 || btn.Left < 0 || btn.Right > usbTile.Width)
+                            throw new Exception("DeviceTile button bounds invalid: " + btn.Text + " " + btn.Bounds);
+                    }
+                }
 
                 return 0;
             }
