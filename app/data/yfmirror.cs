@@ -20,6 +20,7 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -1743,6 +1744,63 @@ namespace YFMirror
         }
     }
 
+    internal sealed class AccentProgressBar : Control
+    {
+        private int percent;
+
+        public AccentProgressBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Height = Theme.Px(10);
+            Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            Margin = Theme.Pad(0, 4, 0, 10);
+        }
+
+        public int Percent
+        {
+            get { return percent; }
+            set
+            {
+                int clamped = value < 0 ? 0 : value > 100 ? 100 : value;
+                if (percent != clamped)
+                {
+                    percent = clamped;
+                    Invalidate();
+                }
+            }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            return new Size(Theme.Px(420), Theme.Px(10));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF track = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath trackPath = Theme.RoundedRectangle(track, track.Height / 2f))
+            using (SolidBrush trackFill = new SolidBrush(Theme.Track))
+            {
+                g.FillPath(trackFill, trackPath);
+            }
+
+            if (percent > 0)
+            {
+                float fillW = Math.Max(track.Height, track.Width * (percent / 100f));
+                if (fillW > track.Width) fillW = track.Width;
+                RectangleF bar = new RectangleF(track.X, track.Y, fillW, track.Height);
+                using (GraphicsPath barPath = Theme.RoundedRectangle(bar, bar.Height / 2f))
+                using (LinearGradientBrush fill = new LinearGradientBrush(bar, Theme.AccentStart, Theme.AccentEnd, LinearGradientMode.Horizontal))
+                {
+                    g.FillPath(fill, barPath);
+                }
+            }
+        }
+    }
+
     internal sealed class UpdateCheckResult
     {
         public bool Success;
@@ -1750,6 +1808,9 @@ namespace YFMirror
         public string LatestTag;
         public string ReleaseUrl;
         public string PublishedAt;
+        public string DownloadUrl;
+        public string AssetName;
+        public string ChecksumsUrl;
         public string ErrorMessage;
     }
 
@@ -1761,6 +1822,254 @@ namespace YFMirror
         private static readonly Regex TagRegex = new Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
         private static readonly Regex UrlRegex = new Regex("\"html_url\"\\s*:\\s*\"(https://github\\.com/[^\"]+/releases/tag/[^\"]+)\"");
         private static readonly Regex DateRegex = new Regex("\"published_at\"\\s*:\\s*\"([^\"]+)\"");
+        private static readonly Regex DownloadUrlRegex = new Regex("\"browser_download_url\"\\s*:\\s*\"(https://github\\.com/[^\"]+)\"");
+
+        public static bool Is64BitWindows()
+        {
+            if (IntPtr.Size == 8) return true;
+            try
+            {
+                string wow = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432");
+                if (!string.IsNullOrEmpty(wow)) return true;
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        public static void ParseAssets(string json, bool is64Bit, out string downloadUrl, out string assetName, out string checksumsUrl)
+        {
+            downloadUrl = null;
+            assetName = null;
+            checksumsUrl = null;
+            if (string.IsNullOrEmpty(json)) return;
+
+            string preferredArch = is64Bit ? "win64" : "win32";
+            string fallbackUrl = null;
+            string fallbackName = null;
+
+            MatchCollection matches = DownloadUrlRegex.Matches(json);
+            foreach (Match m in matches)
+            {
+                string url = m.Groups[1].Value;
+                int slash = url.LastIndexOf('/');
+                string name = slash >= 0 ? url.Substring(slash + 1) : url;
+                string lower = name.ToLowerInvariant();
+
+                if (lower == "sha256sums.txt")
+                {
+                    checksumsUrl = url;
+                }
+                else if (lower.EndsWith(".zip") && lower.IndexOf(preferredArch, StringComparison.Ordinal) >= 0)
+                {
+                    downloadUrl = url;
+                    assetName = name;
+                }
+                else if (lower.EndsWith(".zip") && lower.IndexOf("win32", StringComparison.Ordinal) >= 0 && fallbackUrl == null)
+                {
+                    fallbackUrl = url;
+                    fallbackName = name;
+                }
+            }
+
+            if (downloadUrl == null && fallbackUrl != null)
+            {
+                downloadUrl = fallbackUrl;
+                assetName = fallbackName;
+            }
+        }
+
+        public static string ParseSha256ForAsset(string checksumsText, string assetName)
+        {
+            if (string.IsNullOrEmpty(checksumsText) || string.IsNullOrEmpty(assetName)) return null;
+            string[] lines = checksumsText.Split(new char[] { '\n' });
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.Length < 66) continue;
+                int sp = line.IndexOfAny(new char[] { ' ', '\t' });
+                if (sp != 64) continue;
+                string hash = line.Substring(0, 64).Trim();
+                string file = line.Substring(sp).Trim().TrimStart('*');
+                int slash = file.LastIndexOf('/');
+                if (slash >= 0) file = file.Substring(slash + 1);
+                if (string.Equals(file, assetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return hash.ToLowerInvariant();
+                }
+            }
+            return null;
+        }
+
+        public static string ComputeFileSha256(string filePath)
+        {
+            using (SHA256Managed sha = new SHA256Managed())
+            using (FileStream fs = File.OpenRead(filePath))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2"));
+                }
+                return sb.ToString();
+            }
+        }
+
+        public static bool CanWriteToDirectory(string dir)
+        {
+            try
+            {
+                string probe = Path.Combine(dir, ".yfmirror-update-test-" + Guid.NewGuid().ToString("N"));
+                File.WriteAllText(probe, "ok");
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string FetchText(string url, string currentVersion)
+        {
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "YFMirror/" + currentVersion;
+            req.AllowAutoRedirect = true;
+            req.Timeout = 10000;
+            req.ReadWriteTimeout = 10000;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream stream = resp.GetResponseStream())
+            using (StreamReader reader = new StreamReader(stream))
+            {
+                return reader.ReadToEnd();
+            }
+        }
+
+        public static void DownloadFileWithProgress(string url, string destinationPath, string currentVersion, Action<long, long> onProgress)
+        {
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "YFMirror/" + currentVersion;
+            req.AllowAutoRedirect = true;
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 30000;
+
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream input = resp.GetResponseStream())
+            using (FileStream output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                long total = resp.ContentLength;
+                long received = 0;
+                byte[] buffer = new byte[32768];
+                int lastReportedPct = -1;
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, read);
+                    received += read;
+                    int pct = total > 0 ? (int)((received * 100L) / total) : 0;
+                    if (onProgress != null && (pct != lastReportedPct || total <= 0))
+                    {
+                        lastReportedPct = pct;
+                        onProgress(received, total);
+                    }
+                }
+                if (onProgress != null) onProgress(received, total > 0 ? total : received);
+            }
+        }
+
+        public static string FindExtractedPayloadDir(string extractRoot)
+        {
+            if (File.Exists(Path.Combine(extractRoot, "YFMirror.exe")))
+            {
+                return extractRoot;
+            }
+            string[] subdirs = Directory.GetDirectories(extractRoot);
+            foreach (string sub in subdirs)
+            {
+                if (File.Exists(Path.Combine(sub, "YFMirror.exe")))
+                {
+                    return sub;
+                }
+            }
+            return null;
+        }
+
+        public static void ExtractZipWithPowerShell(string zipPath, string destinationDir)
+        {
+            if (Directory.Exists(destinationDir))
+            {
+                Directory.Delete(destinationDir, true);
+            }
+            Directory.CreateDirectory(destinationDir);
+
+            ProcessStartInfo psi = new ProcessStartInfo(
+                "powershell.exe",
+                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath $env:YFM_ZIP -DestinationPath $env:YFM_DST -Force\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true
+            };
+            psi.EnvironmentVariables["YFM_ZIP"] = zipPath;
+            psi.EnvironmentVariables["YFM_DST"] = destinationDir;
+
+            using (Process p = Process.Start(psi))
+            {
+                string stderr = p.StandardError.ReadToEnd();
+                p.WaitForExit(60000);
+                if (p.ExitCode != 0)
+                {
+                    throw new Exception("Entpacken fehlgeschlagen: " + stderr.Trim());
+                }
+            }
+        }
+
+        public static void LaunchApplyScript(string workRoot, string payloadDir, string targetDir, int currentPid)
+        {
+            string cleanTarget = targetDir.TrimEnd('\\');
+            string cleanSource = payloadDir.TrimEnd('\\');
+            string scriptPath = Path.Combine(workRoot, "apply-update.cmd");
+
+            StringBuilder cmd = new StringBuilder();
+            cmd.AppendLine("@echo off");
+            cmd.AppendLine("setlocal");
+            cmd.AppendLine("set \"PID=" + currentPid + "\"");
+            cmd.AppendLine("set \"SRC=" + cleanSource + "\"");
+            cmd.AppendLine("set \"DST=" + cleanTarget + "\"");
+            cmd.AppendLine("set /a TRIES=0");
+            cmd.AppendLine(":waitloop");
+            cmd.AppendLine("tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL");
+            cmd.AppendLine("if not errorlevel 1 (");
+            cmd.AppendLine("  set /a TRIES+=1");
+            cmd.AppendLine("  if %TRIES% LSS 20 (");
+            cmd.AppendLine("    timeout /t 1 /nobreak >NUL");
+            cmd.AppendLine("    goto waitloop");
+            cmd.AppendLine("  )");
+            cmd.AppendLine(")");
+            cmd.AppendLine("if exist \"%DST%\\adb.exe\" \"%DST%\\adb.exe\" kill-server >NUL 2>&1");
+            cmd.AppendLine("timeout /t 1 /nobreak >NUL");
+            cmd.AppendLine("robocopy \"%SRC%\" \"%DST%\" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >NUL");
+            cmd.AppendLine("if %ERRORLEVEL% GEQ 8 (");
+            cmd.AppendLine("  xcopy /E /Y /I /Q \"%SRC%\\*\" \"%DST%\\\" >NUL");
+            cmd.AppendLine(")");
+            cmd.AppendLine("start \"\" \"%DST%\\YFMirror.exe\"");
+            cmd.AppendLine("timeout /t 2 /nobreak >NUL");
+            cmd.AppendLine("rmdir /s /q \"" + workRoot.TrimEnd('\\') + "\" >NUL 2>&1");
+
+            File.WriteAllText(scriptPath, cmd.ToString(), Encoding.Default);
+
+            Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + scriptPath + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath()
+            });
+        }
 
         public static string GetCurrentVersion()
         {
@@ -1827,12 +2136,20 @@ namespace YFMirror
             Match dateMatch = DateRegex.Match(json);
             string published = dateMatch.Success ? FormatIsoDate(dateMatch.Groups[1].Value) : "";
 
+            string downloadUrl;
+            string assetName;
+            string checksumsUrl;
+            ParseAssets(json, Is64BitWindows(), out downloadUrl, out assetName, out checksumsUrl);
+
             return new UpdateCheckResult
             {
                 Success = true,
                 LatestTag = latestTag,
                 ReleaseUrl = releaseUrl,
                 PublishedAt = published,
+                DownloadUrl = downloadUrl,
+                AssetName = assetName,
+                ChecksumsUrl = checksumsUrl,
                 UpdateAvailable = IsNewerVersion(latestTag, currentVersion)
             };
         }
@@ -1990,6 +2307,9 @@ namespace YFMirror
         // Devices page
         private readonly Card updateBannerCard;
         private readonly Label updateBannerText;
+        private readonly AccentProgressBar updateBannerProgress;
+        private readonly PillButton bannerInstallButton;
+        private readonly PillButton bannerBrowserButton;
         private readonly TileFlow deviceTiles;
         private readonly Label devicesEmptyLabel;
         private readonly Label actionErrorLabel;
@@ -2094,8 +2414,12 @@ namespace YFMirror
         // Updates page
         private readonly Label updateStatusLabel;
         private readonly Label updateDetailLabel;
+        private readonly AccentProgressBar updatePageProgress;
         private readonly PillButton downloadUpdateButton;
+        private readonly PillButton openReleaseBrowserButton;
         private readonly PillButton checkUpdatesButton;
+        private UpdateCheckResult latestUpdateResult;
+        private bool installingUpdate;
 
         private readonly System.Windows.Forms.Timer pollTimer;
         private readonly System.Windows.Forms.Timer autoUpdateTimer;
@@ -2211,13 +2535,18 @@ namespace YFMirror
             // --- Seite 1: Geraete ---
             updateBannerText = Theme.Hint("", 640);
             updateBannerText.ForeColor = Theme.Text;
+            updateBannerProgress = new AccentProgressBar { Visible = false };
+            bannerInstallButton = new PillButton("Jetzt aktualisieren", ButtonKind.Primary, InstallUpdateAsync);
+            bannerBrowserButton = new PillButton("Im Browser", ButtonKind.Secondary, OpenLatestRelease);
             updateBannerCard = new Card(
                 "Neue Version verfügbar",
                 Theme.BannerBg,
                 Color.FromArgb(120, Theme.Accent),
                 updateBannerText,
+                updateBannerProgress,
                 Theme.Row(
-                    new PillButton("Release öffnen", ButtonKind.Primary, OpenLatestRelease),
+                    bannerInstallButton,
+                    bannerBrowserButton,
                     new PillButton("Ausblenden", ButtonKind.Secondary, DismissUpdateBanner)));
             updateBannerCard.Visible = false;
 
@@ -2666,20 +2995,24 @@ namespace YFMirror
             updateDetailLabel = Theme.Hint(
                 "Installierte Version: " + UpdateChecker.FormatDisplayVersion(currentVersion),
                 660);
+            updatePageProgress = new AccentProgressBar { Visible = false };
 
-            downloadUpdateButton = new PillButton("Neue Version öffnen", ButtonKind.Primary, OpenLatestRelease);
+            downloadUpdateButton = new PillButton("Jetzt aktualisieren", ButtonKind.Primary, InstallUpdateAsync);
             downloadUpdateButton.Visible = false;
+            openReleaseBrowserButton = new PillButton("Im Browser öffnen", ButtonKind.Secondary, OpenLatestRelease);
+            openReleaseBrowserButton.Visible = false;
             checkUpdatesButton = new PillButton("Jetzt prüfen", ButtonKind.Secondary, CheckUpdatesAsync);
             PillButton githubButton = new PillButton("GitHub Releases", ButtonKind.Secondary, OpenReleasesOverview);
 
             Panel updatesPage = CreatePage(
                 "Updates",
-                "Versionsstand und Prüfung auf neue GitHub-Releases.",
+                "Versionsstand, automatischer In-App-Updater und GitHub-Releases.",
                 new Card(
                     "YFMirror-Version",
                     updateStatusLabel,
                     updateDetailLabel,
-                    Theme.Row(downloadUpdateButton, checkUpdatesButton, githubButton)),
+                    updatePageProgress,
+                    Theme.Row(downloadUpdateButton, openReleaseBrowserButton, checkUpdatesButton, githubButton)),
                 new Card(
                     "Über YFMirror",
                     Theme.Hint(
@@ -4112,19 +4445,29 @@ namespace YFMirror
             }
 
             latestReleaseUrl = result.ReleaseUrl;
+            latestUpdateResult = result;
             string latest = UpdateChecker.FormatDisplayVersion(result.LatestTag);
             string datePart = string.IsNullOrEmpty(result.PublishedAt) ? "" : " (vom " + result.PublishedAt + ")";
+            bool canAutoInstall = !string.IsNullOrEmpty(result.DownloadUrl);
 
             if (result.UpdateAvailable)
             {
                 updateStatusLabel.Text = "●  Neue Version verfügbar: " + latest;
                 updateStatusLabel.ForeColor = Theme.Accent;
-                updateDetailLabel.Text = "Du nutzt aktuell " + installed + ". Version " + latest + datePart + " steht auf GitHub bereit.";
-                downloadUpdateButton.Text = latest + " herunterladen";
+                updateDetailLabel.Text = canAutoInstall
+                    ? "Du nutzt aktuell " + installed + ". Version " + latest + datePart + " kann direkt in der App heruntergeladen und installiert werden (" + result.AssetName + ")."
+                    : "Du nutzt aktuell " + installed + ". Version " + latest + datePart + " steht auf GitHub bereit.";
+                downloadUpdateButton.Text = canAutoInstall ? latest + " jetzt installieren" : latest + " öffnen";
                 downloadUpdateButton.Visible = true;
+                openReleaseBrowserButton.Visible = canAutoInstall;
+
+                bannerInstallButton.Text = canAutoInstall ? latest + " jetzt installieren" : "Release öffnen";
+                bannerBrowserButton.Visible = canAutoInstall;
 
                 updatesNavButton.SetBadge("Neu", Theme.Accent);
-                updateBannerText.Text = "Version " + latest + datePart + " ist auf GitHub verfügbar (aktuell installiert: " + installed + ").";
+                updateBannerText.Text = canAutoInstall
+                    ? "Version " + latest + datePart + " ist verfügbar – direkt hier herunterladen, prüfen und automatisch neu starten (aktuell: " + installed + ")."
+                    : "Version " + latest + datePart + " ist auf GitHub verfügbar (aktuell installiert: " + installed + ").";
                 if (!bannerDismissed)
                 {
                     updateBannerCard.Visible = true;
@@ -4136,9 +4479,119 @@ namespace YFMirror
                 updateStatusLabel.ForeColor = Theme.Success;
                 updateDetailLabel.Text = "Installiert: " + installed + " · Neuestes Release: " + latest + datePart;
                 downloadUpdateButton.Visible = false;
+                openReleaseBrowserButton.Visible = false;
+                updatePageProgress.Visible = false;
+                updateBannerProgress.Visible = false;
                 updatesNavButton.SetBadge(null, Theme.Accent);
                 updateBannerCard.Visible = false;
             }
+        }
+
+        private void SetUpdateProgressUi(bool active, int percent, string statusText, Color color)
+        {
+            updatePageProgress.Visible = active;
+            updateBannerProgress.Visible = active;
+            if (active)
+            {
+                updatePageProgress.Percent = percent;
+                updateBannerProgress.Percent = percent;
+            }
+            updateStatusLabel.Text = statusText;
+            updateStatusLabel.ForeColor = color;
+            updateDetailLabel.Text = statusText;
+            updateBannerText.Text = statusText;
+        }
+
+        private void InstallUpdateAsync()
+        {
+            if (installingUpdate) return;
+            if (latestUpdateResult == null || string.IsNullOrEmpty(latestUpdateResult.DownloadUrl))
+            {
+                OpenLatestRelease();
+                return;
+            }
+
+            if (!UpdateChecker.CanWriteToDirectory(AppDir))
+            {
+                SetUpdateProgressUi(
+                    false,
+                    0,
+                    "Keine Schreibrechte im Programmordner (" + AppDir + "). Starte YFMirror als Administrator oder lade das Update im Browser herunter.",
+                    Theme.Warning);
+                return;
+            }
+
+            installingUpdate = true;
+            downloadUpdateButton.Enabled = false;
+            bannerInstallButton.Enabled = false;
+            checkUpdatesButton.Enabled = false;
+            SetUpdateProgressUi(true, 2, "Lade " + latestUpdateResult.AssetName + " herunter...", Theme.Accent);
+
+            UpdateCheckResult target = latestUpdateResult;
+            int myPid = Process.GetCurrentProcess().Id;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string workRoot = Path.Combine(Path.GetTempPath(), "YFMirror-update-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(workRoot);
+                    string zipPath = Path.Combine(workRoot, target.AssetName);
+
+                    UpdateChecker.DownloadFileWithProgress(target.DownloadUrl, zipPath, currentVersion, delegate(long received, long total)
+                    {
+                        int pct = total > 0 ? Math.Min(80, Math.Max(2, (int)((received * 80L) / total))) : 40;
+                        string mb = (received / (1024.0 * 1024.0)).ToString("0.0");
+                        string msg = total > 0
+                            ? "Lade " + target.AssetName + " herunter... " + ((int)((received * 100L) / total)) + " % (" + mb + " / " + (total / (1024.0 * 1024.0)).ToString("0.0") + " MB)"
+                            : "Lade " + target.AssetName + " herunter... " + mb + " MB";
+                        SafeUiInvoke(delegate { SetUpdateProgressUi(true, pct, msg, Theme.Accent); });
+                    });
+
+                    // SHA-256 verifizieren, falls SHA256SUMS.txt im Release vorhanden ist
+                    if (!string.IsNullOrEmpty(target.ChecksumsUrl))
+                    {
+                        SafeUiInvoke(delegate { SetUpdateProgressUi(true, 85, "Prüfe SHA-256-Prüfsumme...", Theme.Accent); });
+                        string sums = UpdateChecker.FetchText(target.ChecksumsUrl, currentVersion);
+                        string expectedHash = UpdateChecker.ParseSha256ForAsset(sums, target.AssetName);
+                        if (!string.IsNullOrEmpty(expectedHash))
+                        {
+                            string actualHash = UpdateChecker.ComputeFileSha256(zipPath);
+                            if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new Exception("SHA-256-Prüfsumme stimmt nicht überein! Update aus Sicherheitsgründen abgebrochen.");
+                            }
+                        }
+                    }
+
+                    SafeUiInvoke(delegate { SetUpdateProgressUi(true, 92, "Entpacke Update...", Theme.Accent); });
+                    string extractDir = Path.Combine(workRoot, "extracted");
+                    UpdateChecker.ExtractZipWithPowerShell(zipPath, extractDir);
+
+                    string payloadDir = UpdateChecker.FindExtractedPayloadDir(extractDir);
+                    if (string.IsNullOrEmpty(payloadDir) || !File.Exists(Path.Combine(payloadDir, "scrcpy.exe")))
+                    {
+                        throw new Exception("Entpacktes Archiv enthält keine vollständige YFMirror-Installation.");
+                    }
+
+                    SafeUiInvoke(delegate { SetUpdateProgressUi(true, 100, "Installiere Update und starte YFMirror neu...", Theme.Success); });
+                    UpdateChecker.LaunchApplyScript(workRoot, payloadDir, AppDir, myPid);
+
+                    SafeUiInvoke(delegate { ExitApp(); });
+                }
+                catch (Exception ex)
+                {
+                    try { if (Directory.Exists(workRoot)) Directory.Delete(workRoot, true); } catch { }
+                    SafeUiInvoke(delegate
+                    {
+                        installingUpdate = false;
+                        downloadUpdateButton.Enabled = true;
+                        bannerInstallButton.Enabled = true;
+                        checkUpdatesButton.Enabled = true;
+                        SetUpdateProgressUi(false, 0, "Update fehlgeschlagen: " + ex.Message, Theme.Danger);
+                    });
+                }
+            });
         }
 
         private void DismissUpdateBanner()
@@ -4274,6 +4727,30 @@ namespace YFMirror
                 AppSettings loaded2 = AppSettings.ParseIni(s.SerializeIni());
                 if (loaded2.RecentWifi.Count != 1 || !loaded2.IsAppPinned("com.whatsapp"))
                     throw new Exception("Wifi/Apps INI roundtrip failed");
+
+                // 8. In-app updater asset parsing & SHA-256 verification
+                string fakeReleaseJson =
+                    "{\"tag_name\":\"v4.1-custom.8\",\"assets\":[" +
+                    "{\"browser_download_url\":\"https://github.com/YannikFroehlich/YFMirror/releases/download/v4.1-custom.8/SHA256SUMS.txt\"}," +
+                    "{\"browser_download_url\":\"https://github.com/YannikFroehlich/YFMirror/releases/download/v4.1-custom.8/YFMirror-win32-v4.1-custom.8.zip\"}," +
+                    "{\"browser_download_url\":\"https://github.com/YannikFroehlich/YFMirror/releases/download/v4.1-custom.8/YFMirror-win64-v4.1-custom.8.zip\"}" +
+                    "]}";
+                string dl64, name64, sumsUrl;
+                UpdateChecker.ParseAssets(fakeReleaseJson, true, out dl64, out name64, out sumsUrl);
+                if (name64 != "YFMirror-win64-v4.1-custom.8.zip" || string.IsNullOrEmpty(sumsUrl))
+                    throw new Exception("ParseAssets 64-bit failed: " + name64);
+                string dl32, name32, sums32;
+                UpdateChecker.ParseAssets(fakeReleaseJson, false, out dl32, out name32, out sums32);
+                if (name32 != "YFMirror-win32-v4.1-custom.8.zip")
+                    throw new Exception("ParseAssets 32-bit failed: " + name32);
+
+                string tmpFile = Path.Combine(Path.GetTempPath(), "yfmirror-sha-test.bin");
+                File.WriteAllText(tmpFile, "yfmirror-test", Encoding.ASCII);
+                string actualSha = UpdateChecker.ComputeFileSha256(tmpFile);
+                File.Delete(tmpFile);
+                string fakeSums = actualSha + "  YFMirror-win64-v4.1-custom.8.zip\n";
+                if (UpdateChecker.ParseSha256ForAsset(fakeSums, "YFMirror-win64-v4.1-custom.8.zip") != actualSha)
+                    throw new Exception("ParseSha256ForAsset failed");
 
                 return 0;
             }
