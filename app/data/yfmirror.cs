@@ -5,8 +5,8 @@
 //
 // Must stay compatible with C# 5 and .NET Framework 4.0 APIs so it compiles with both
 // Mono mcs (Linux CI) and Windows csc.exe without bundling a runtime.
-// mcs also knows Trim/TrimStart/TrimEnd/Split(char), which .NET Framework lacks: the call compiles but
-// throws MissingMethodException on Windows. Pass a char[] instead.
+// mcs also knows TrimStart()/TrimEnd() and Trim*/Split(char), which .NET Framework lacks: they compile but
+// throw MissingMethodException on Windows. Pass a char[] (or (char[])null for whitespace) instead.
 //
 // Build: mcs (or csc) -target:winexe -win32icon:app/data/icon.ico
 //        -r:System.Windows.Forms.dll -r:System.Drawing.dll
@@ -1020,7 +1020,7 @@ namespace YFMirror
                     pendingName = null;
                 }
 
-                string lead = trimmed.TrimStart();
+                string lead = trimmed.TrimStart((char[])null);
                 if (!lead.StartsWith("* ") && !lead.StartsWith("- ")) continue;
 
                 bool isSystem = lead.StartsWith("* ");
