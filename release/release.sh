@@ -17,6 +17,7 @@ rm -rf output
 ./package_server.sh
 ./package_client.sh win32 zip
 ./package_client.sh win64 zip
+./build_installer.sh
 ./package_client.sh linux-x86_64 tar.gz
 
 ./generate_checksums.sh

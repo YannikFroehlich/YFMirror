@@ -8,5 +8,6 @@ sha256sum "scrcpy-server-$VERSION" \
     "YFMirror-linux-x86_64-$VERSION.tar.gz" \
     "YFMirror-win32-$VERSION.zip" \
     "YFMirror-win64-$VERSION.zip" \
+    "YFMirror-win64-Setup.exe" \
         | tee SHA256SUMS.txt
 echo "Release checksums generated in $PWD/SHA256SUMS.txt"

@@ -311,6 +311,12 @@ jobs:
       - name: Package
         run: release/package_client.sh win64 zip
 
+      - name: Build installer
+        run: |
+          sudo apt update
+          sudo apt install -y nsis
+          release/build_installer.sh
+
       - name: Upload release
         uses: actions/upload-artifact@v7
         with:
