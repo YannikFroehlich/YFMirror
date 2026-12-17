@@ -1524,6 +1524,164 @@ namespace YFMirror
         }
     }
 
+    internal enum SessionKind
+    {
+        Mirror,
+        Camera,
+        App
+    }
+
+    // Ein laufender scrcpy-Prozess. Liest stdout/stderr mit (sonst liefe der Puffer voll und scrcpy
+    // bliebe stehen) und meldet das Ende ueber onExited, das auf einem Hintergrund-Thread laeuft.
+    internal sealed class MirrorSession
+    {
+        private const int MaxErrorLines = 20;
+        private const int SwRestore = 9;
+
+        public readonly string Serial;
+        public readonly SessionKind Kind;
+        public readonly string Key;
+        public readonly string Label;
+
+        private readonly Process process = new Process();
+        private readonly List<string> errorLines = new List<string>();
+        private volatile bool stopRequested;
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hwnd, int command);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hwnd);
+
+        public MirrorSession(string serial, SessionKind kind, string target, string label)
+        {
+            Serial = serial;
+            Kind = kind;
+            Key = MakeKey(serial, kind, target);
+            Label = label;
+        }
+
+        public static string MakeKey(string serial, SessionKind kind, string target)
+        {
+            return serial + "|" + kind + "|" + target;
+        }
+
+        public bool StopRequested
+        {
+            get { return stopRequested; }
+        }
+
+        public void Start(string exe, string args, string workingDirectory, Action<MirrorSession, int> onExited)
+        {
+            process.StartInfo = new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                WorkingDirectory = workingDirectory
+            };
+            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { CollectLine(e.Data); };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { CollectLine(e.Data); };
+            process.EnableRaisingEvents = true;
+            process.Exited += delegate
+            {
+                // Die letzten Zeilen kommen evtl. erst nach dem Ende an. Nicht WaitForExit() ohne Zeitlimit:
+                // Ein von scrcpy gestarteter adb-Server erbt die Pipe und haelt sie offen.
+                Thread.Sleep(250);
+                onExited(this, process.ExitCode);
+            };
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+        }
+
+        private void CollectLine(string line)
+        {
+            if (line == null || line.IndexOf("ERROR:", StringComparison.Ordinal) < 0) return;
+            lock (errorLines)
+            {
+                if (errorLines.Count < MaxErrorLines) errorLines.Add(line.Trim());
+            }
+        }
+
+        public string[] GetErrorLines()
+        {
+            lock (errorLines)
+            {
+                return errorLines.ToArray();
+            }
+        }
+
+        // false, solange scrcpy noch kein Fenster geoeffnet hat.
+        public bool Focus()
+        {
+            try
+            {
+                process.Refresh();
+                IntPtr window = process.MainWindowHandle;
+                if (window == IntPtr.Zero) return false;
+                if (IsIconic(window)) ShowWindow(window, SwRestore);
+                return SetForegroundWindow(window);
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        // Schliesst das Fenster regulaer, damit scrcpy am Geraet aufraeumt; haengt es, wird es beendet.
+        public void Stop()
+        {
+            stopRequested = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    process.Refresh();
+                    if (!process.CloseMainWindow() || !process.WaitForExit(3000)) process.Kill();
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                catch (Win32Exception)
+                {
+                }
+            });
+        }
+
+        // Lesbare Meldung zu einem fehlgeschlagenen Lauf; der Originaltext von scrcpy steht in Klammern dahinter.
+        public static string DescribeFailure(int exitCode, string[] errorLines)
+        {
+            StringBuilder all = new StringBuilder();
+            string detail = "";
+            foreach (string line in errorLines)
+            {
+                string text = line.Substring(line.IndexOf("ERROR:", StringComparison.Ordinal) + 6).Trim();
+                all.Append(text.ToLowerInvariant()).Append('\n');
+                // Die erste Zeile nennt die Ursache, spaetere sind Folgefehler.
+                if (detail.Length == 0) detail = text;
+            }
+            string log = all.ToString();
+
+            string hint;
+            if (exitCode == 2) hint = "Die Verbindung zum Gerät wurde getrennt.";
+            else if (log.Contains("unauthorized")) hint = "Das Gerät hat diesen PC noch nicht erlaubt. Bestätige USB-Debugging am Gerät.";
+            else if (log.Contains("camera")) hint = "Die Kamera konnte nicht geöffnet werden. Sie ist evtl. belegt, gesperrt oder wird nicht unterstützt (ab Android 12).";
+            else if (log.Contains("virtual display")) hint = "Das Gerät unterstützt kein virtuelles Display (ab Android 10).";
+            else if (log.Contains("encoder") || log.Contains("codec")) hint = "Das Gerät unterstützt den gewählten Codec nicht. Wähle im Profil einen anderen, z. B. H.264.";
+            else if (log.Contains("adb")) hint = "ADB konnte das Gerät nicht erreichen. Prüfe Kabel oder WLAN-Verbindung.";
+            else hint = "scrcpy wurde unerwartet beendet (Code " + exitCode + ").";
+
+            return detail.Length == 0 ? hint : hint + " (" + detail + ")";
+        }
+    }
+
     // Geraetekachel wie DeviceTile in YFRemote: Symbol, Name, Profil-Hinweis, Statuspunkt und Knoepfe.
     internal sealed class DeviceTile : Control
     {
@@ -1541,13 +1699,21 @@ namespace YFMirror
         private readonly Font badgeFont = new Font("Segoe UI Semibold", 8f);
         private bool hovered;
 
-        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction)
+        // onStop != null: Das Geraet wird gerade gespiegelt; "Beenden" steht dann anstelle der WLAN-Taste.
+        // mirroring: Davon ist eine normale Spiegelung, die sich nach vorne holen laesst.
+        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction, Action onStop, bool mirroring)
         {
             this.hasCustomProfile = hasCustomProfile;
             subtitle = device.Serial + " · " + device.ConnectionLabel;
             glyph = device.IsWireless ? "\uE701" : "\uE8EA";
 
-            if (device.State == "device")
+            if (onStop != null)
+            {
+                statusText = "Aktiv";
+                statusColor = Theme.Accent;
+                dotColor = Theme.Accent;
+            }
+            else if (device.State == "device")
             {
                 statusText = "Bereit";
                 statusColor = Theme.Success;
@@ -1581,12 +1747,12 @@ namespace YFMirror
             BackColor = Theme.Raised;
 
             wifiActionButton = new PillButton(
-                device.IsWireless ? "Trennen" : "WLAN",
-                device.IsWireless ? ButtonKind.Danger : ButtonKind.Secondary,
-                onWifiAction,
+                onStop != null ? "Beenden" : device.IsWireless ? "Trennen" : "WLAN",
+                onStop != null || device.IsWireless ? ButtonKind.Danger : ButtonKind.Secondary,
+                onStop ?? onWifiAction,
                 true)
             {
-                Enabled = device.IsWireless || device.IsReady,
+                Enabled = onStop != null || device.IsWireless || device.IsReady,
                 Margin = new Padding(0)
             };
 
@@ -1595,9 +1761,9 @@ namespace YFMirror
                 Margin = new Padding(0)
             };
 
-            actionButton = new PillButton("Spiegeln", ButtonKind.Primary, onStart, true)
+            actionButton = new PillButton(mirroring ? "Fokussieren" : "Spiegeln", ButtonKind.Primary, onStart, true)
             {
-                Enabled = device.IsReady,
+                Enabled = device.IsReady || mirroring,
                 Margin = new Padding(0)
             };
 
@@ -2298,6 +2464,8 @@ namespace YFMirror
         private readonly AppSettings settings;
         private readonly bool startHidden;
         private readonly List<NavPage> pages = new List<NavPage>();
+        // Laufende scrcpy-Prozesse; nur auf dem UI-Thread lesen und aendern.
+        private readonly List<MirrorSession> sessions = new List<MirrorSession>();
         private readonly HashSet<string> knownReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Sidebar
@@ -3193,6 +3361,14 @@ namespace YFMirror
                 string label = captured.DisplayName + " (" + captured.ConnectionLabel + ")";
                 trayMenu.Items.Add(new ToolStripMenuItem(label, null, delegate { StartMirror(captured); }));
             }
+            foreach (MirrorSession session in sessions)
+            {
+                MirrorSession running = session;
+                ToolStripMenuItem sessionItem = new ToolStripMenuItem("● " + running.Label);
+                sessionItem.DropDownItems.Add(new ToolStripMenuItem("Fokussieren", null, delegate { running.Focus(); }));
+                sessionItem.DropDownItems.Add(new ToolStripMenuItem("Beenden", null, delegate { running.Stop(); }));
+                trayMenu.Items.Add(sessionItem);
+            }
             if (readyCount == 0)
             {
                 ToolStripMenuItem noneItem = new ToolStripMenuItem("Kein Gerät bereit") { Enabled = false };
@@ -3244,6 +3420,7 @@ namespace YFMirror
             string tip = readyCount == 0
                 ? "YFMirror – Kein Gerät bereit"
                 : readyCount == 1 ? "YFMirror – 1 Gerät bereit" : "YFMirror – " + readyCount + " Geräte bereit";
+            if (sessions.Count > 0) tip += ", " + sessions.Count + " aktiv";
             trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         }
 
@@ -3500,6 +3677,16 @@ namespace YFMirror
                 {
                     AdbDevice captured = device;
                     bool custom = settings.HasDeviceProfile(captured.Serial);
+                    bool active = false;
+                    bool mirroring = false;
+                    foreach (MirrorSession session in sessions)
+                    {
+                        if (!string.Equals(session.Serial, captured.Serial, StringComparison.OrdinalIgnoreCase)) continue;
+                        active = true;
+                        if (session.Kind == SessionKind.Mirror) mirroring = true;
+                    }
+                    Action stop = null;
+                    if (active) stop = delegate { StopSessions(captured.Serial); };
                     DeviceTile tile = new DeviceTile(
                         captured,
                         custom,
@@ -3509,7 +3696,9 @@ namespace YFMirror
                         {
                             if (captured.IsWireless) DisconnectWifiDeviceAsync(captured);
                             else SwitchDeviceToWifiAsync(captured);
-                        });
+                        },
+                        stop,
+                        mirroring);
                     deviceTiles.Controls.Add(tile);
                 }
 
@@ -3740,6 +3929,60 @@ namespace YFMirror
             }
         }
 
+        // Startet scrcpy oder holt das Fenster nach vorne, wenn genau das schon laeuft.
+        private void StartSession(MirrorSession session, string args)
+        {
+            foreach (MirrorSession running in sessions)
+            {
+                if (running.Key == session.Key && !running.StopRequested)
+                {
+                    running.Focus();
+                    return;
+                }
+            }
+            session.Start(ToolPath("scrcpy"), args, AppDir, delegate(MirrorSession ended, int exitCode)
+            {
+                SafeUiInvoke(delegate { OnSessionExited(ended, exitCode); });
+            });
+            sessions.Add(session);
+            // Verzoegert: Der Aufruf kommt oft aus dem Klick auf eine Kachel, die hier ersetzt wird.
+            SafeUiInvoke(RefreshSessionUi);
+        }
+
+        private void StopSessions(string serial)
+        {
+            foreach (MirrorSession session in sessions)
+            {
+                if (string.Equals(session.Serial, serial, StringComparison.OrdinalIgnoreCase)) session.Stop();
+            }
+        }
+
+        private void RefreshSessionUi()
+        {
+            ReplaceTiles(lastDevices);
+            RebuildTrayMenu();
+        }
+
+        private void OnSessionExited(MirrorSession session, int exitCode)
+        {
+            sessions.Remove(session);
+            RefreshSessionUi();
+            if (exitCode == 0 || session.StopRequested) return;
+
+            string message = session.Label + ": " + MirrorSession.DescribeFailure(exitCode, session.GetErrorLines());
+            Label target = session.Kind == SessionKind.App ? appsStatusLabel
+                : session.Kind == SessionKind.Camera ? cameraErrorLabel : actionErrorLabel;
+            target.Text = message;
+            target.ForeColor = Theme.Danger;
+            target.Visible = true;
+
+            // Im Tray oder auf einer anderen Seite (Visible ist dann false) waere die Meldung nicht zu sehen.
+            if (WindowState == FormWindowState.Minimized || !target.Visible)
+            {
+                trayIcon.ShowBalloonTip(5000, "YFMirror", message, ToolTipIcon.Error);
+            }
+        }
+
         private void StartMirror(AdbDevice device)
         {
             actionErrorLabel.Visible = false;
@@ -3754,12 +3997,7 @@ namespace YFMirror
             {
                 MirrorProfile profile = settings.GetEffectiveProfile(device.Serial);
                 string args = profile.BuildScrcpyArgs(device);
-                Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = AppDir
-                });
+                StartSession(new MirrorSession(device.Serial, SessionKind.Mirror, "", device.DisplayName), args);
             }
             catch (Exception ex)
             {
@@ -4241,12 +4479,7 @@ namespace YFMirror
             {
                 MirrorProfile profile = settings.GetEffectiveProfile(dev.Serial);
                 string args = profile.BuildCameraArgs(dev, selectedCameraFacing, selectedCameraFps, camMicSwitch.Checked);
-                Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = AppDir
-                });
+                StartSession(new MirrorSession(dev.Serial, SessionKind.Camera, "", dev.DisplayName + " – Kamera"), args);
             }
             catch (Exception ex)
             {
@@ -4417,12 +4650,7 @@ namespace YFMirror
             {
                 MirrorProfile profile = settings.GetEffectiveProfile(device.Serial);
                 string args = profile.BuildAppLaunchArgs(device, app.PackageName, app.Name, appForceStopSwitch.Checked);
-                Process.Start(new ProcessStartInfo(ToolPath("scrcpy"), args)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = AppDir
-                });
+                StartSession(new MirrorSession(device.Serial, SessionKind.App, app.PackageName, device.DisplayName + " – " + app.Name), args);
             }
             catch (Exception ex)
             {
@@ -4655,6 +4883,23 @@ namespace YFMirror
             }
         }
 
+        // Runs cmd.exe as a session; returns "exit code|error lines", or null after 10 seconds.
+        private static string RunTestSession(string args, bool stop)
+        {
+            using (ManualResetEvent done = new ManualResetEvent(false))
+            {
+                string result = null;
+                MirrorSession session = new MirrorSession("test", SessionKind.Mirror, "", "Test");
+                session.Start("cmd.exe", args, Path.GetTempPath(), delegate(MirrorSession ended, int exitCode)
+                {
+                    result = exitCode + "|" + string.Join("\n", ended.GetErrorLines());
+                    done.Set();
+                });
+                if (stop) session.Stop();
+                return done.WaitOne(10000) ? result : null;
+            }
+        }
+
         private static int RunSelfTest()
         {
             try
@@ -4776,25 +5021,40 @@ namespace YFMirror
 
                 // 9. UI smoke test: DeviceTile construction & layout for USB and Wi-Fi devices
                 using (TileFlow testFlow = new TileFlow { Size = new Size(760, 200) })
-                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }))
+                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, null, false))
+                using (DeviceTile activeTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, delegate { }, true))
                 using (DeviceTile wifiTile = new DeviceTile(
                     new AdbDevice { Serial = "192.168.178.42:5555", State = "device", DisplayName = "SM T970", IsWireless = true },
-                    false, delegate { }, delegate { }, delegate { }))
+                    false, delegate { }, delegate { }, delegate { }, null, false))
                 {
                     testFlow.Controls.Add(usbTile);
                     testFlow.Controls.Add(wifiTile);
+                    testFlow.Controls.Add(activeTile);
                     testFlow.PerformLayout();
                     if (usbTile.Width <= 0 || usbTile.Height <= 0 || wifiTile.Width <= 0 || wifiTile.Height <= 0)
                         throw new Exception("DeviceTile collapsed to zero size");
                     if (usbTile.Controls.Count != 3 || wifiTile.Controls.Count != 3)
                         throw new Exception("DeviceTile missing action buttons");
-                    for (int i = 0; i < usbTile.Controls.Count; i++)
+                    if (activeTile.Controls[0].Text != "Beenden" || activeTile.Controls[2].Text != "Fokussieren")
+                        throw new Exception("Active DeviceTile has wrong buttons");
+                    foreach (DeviceTile tile in new DeviceTile[] { usbTile, activeTile })
                     {
-                        Control btn = usbTile.Controls[i];
-                        if (btn.Width <= 0 || btn.Height <= 0 || btn.Left < 0 || btn.Right > usbTile.Width)
-                            throw new Exception("DeviceTile button bounds invalid: " + btn.Text + " " + btn.Bounds);
+                        foreach (Control btn in tile.Controls)
+                        {
+                            if (btn.Width <= 0 || btn.Height <= 0 || btn.Left < 0 || btn.Right > tile.Width)
+                                throw new Exception("DeviceTile button bounds invalid: " + btn.Text + " " + btn.Bounds);
+                        }
                     }
                 }
+
+                // 10. Session tracking: exit code and stderr of a real process, Stop(), readable messages
+                string failure = RunTestSession("/c echo INFO: x& echo ERROR: Could not open codec 1>&2& exit 1", false);
+                if (failure != "1|ERROR: Could not open codec") throw new Exception("Session exit capture failed: " + failure);
+                if (RunTestSession("/c ping -n 30 127.0.0.1", true) == null) throw new Exception("Session did not stop");
+                if (MirrorSession.DescribeFailure(1, new string[] { "[server] ERROR: Camera mirroring is not supported" }).IndexOf("Kamera", StringComparison.Ordinal) < 0
+                    || MirrorSession.DescribeFailure(2, new string[0]).IndexOf("getrennt", StringComparison.Ordinal) < 0
+                    || MirrorSession.DescribeFailure(1, new string[0]).IndexOf("Code 1", StringComparison.Ordinal) < 0)
+                    throw new Exception("DescribeFailure failed");
 
                 return 0;
             }
