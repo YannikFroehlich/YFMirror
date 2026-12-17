@@ -2262,6 +2262,26 @@ namespace YFMirror
             return "4.1";
         }
 
+        // The installer writes the version for "Apps" and YFAppCenter once; the in-app update only swaps files.
+        // So an installed copy corrects the entry on start. Portable copies have no entry or another folder.
+        public static void SyncInstalledVersion(string appDir, string version)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\YFMirror", true))
+                {
+                    string location = key == null ? null : key.GetValue("InstallLocation") as string;
+                    char[] slash = new char[] { '\\' };
+                    if (string.IsNullOrEmpty(location)
+                        || !string.Equals(location.TrimEnd(slash), appDir.TrimEnd(slash), StringComparison.OrdinalIgnoreCase)) return;
+                    key.SetValue("DisplayVersion", version.TrimStart(new char[] { 'v', 'V' }));
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public static string FormatDisplayVersion(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return "v4.1";
@@ -2625,6 +2645,7 @@ namespace YFMirror
         public MainForm(bool forceMinimized)
         {
             currentVersion = UpdateChecker.GetCurrentVersion();
+            UpdateChecker.SyncInstalledVersion(AppDir, currentVersion);
             settings = AppSettings.Load();
             startHidden = forceMinimized || settings.StartMinimized;
             Theme.InitDpi(this);
