@@ -5,6 +5,8 @@
 //
 // Must stay compatible with C# 5 and .NET Framework 4.0 APIs so it compiles with both
 // Mono mcs (Linux CI) and Windows csc.exe without bundling a runtime.
+// mcs also knows TrimStart()/TrimEnd() and Trim*/Split(char), which .NET Framework lacks: they compile but
+// throw MissingMethodException on Windows. Pass a char[] (or (char[])null for whitespace) instead.
 //
 // Build: mcs (or csc) -target:winexe -win32icon:app/data/icon.ico
 //        -r:System.Windows.Forms.dll -r:System.Drawing.dll
@@ -997,7 +999,7 @@ namespace YFMirror
 
             foreach (string raw in lines)
             {
-                string trimmed = raw.TrimEnd('\r');
+                string trimmed = raw.TrimEnd(new char[] { '\r' });
                 if (string.IsNullOrEmpty(trimmed.Trim())) continue;
 
                 // Umgebrochene Folgezeile mit reinem Paketnamen
@@ -1018,7 +1020,7 @@ namespace YFMirror
                     pendingName = null;
                 }
 
-                string lead = trimmed.TrimStart();
+                string lead = trimmed.TrimStart((char[])null);
                 if (!lead.StartsWith("* ") && !lead.StartsWith("- ")) continue;
 
                 bool isSystem = lead.StartsWith("* ");
@@ -2065,7 +2067,7 @@ namespace YFMirror
                 int sp = line.IndexOfAny(new char[] { ' ', '\t' });
                 if (sp != 64) continue;
                 string hash = line.Substring(0, 64).Trim();
-                string file = line.Substring(sp).Trim().TrimStart('*');
+                string file = line.Substring(sp).Trim().TrimStart(new char[] { '*' });
                 int slash = file.LastIndexOf('/');
                 if (slash >= 0) file = file.Substring(slash + 1);
                 if (string.Equals(file, assetName, StringComparison.OrdinalIgnoreCase))
@@ -2205,8 +2207,8 @@ namespace YFMirror
 
         public static void LaunchApplyScript(string workRoot, string payloadDir, string targetDir, int currentPid)
         {
-            string cleanTarget = targetDir.TrimEnd('\\');
-            string cleanSource = payloadDir.TrimEnd('\\');
+            string cleanTarget = targetDir.TrimEnd(new char[] { '\\' });
+            string cleanSource = payloadDir.TrimEnd(new char[] { '\\' });
             string scriptPath = Path.Combine(workRoot, "apply-update.cmd");
 
             StringBuilder cmd = new StringBuilder();
@@ -2233,7 +2235,7 @@ namespace YFMirror
             cmd.AppendLine(")");
             cmd.AppendLine("start \"\" \"%DST%\\YFMirror.exe\"");
             cmd.AppendLine("timeout /t 2 /nobreak >NUL");
-            cmd.AppendLine("rmdir /s /q \"" + workRoot.TrimEnd('\\') + "\" >NUL 2>&1");
+            cmd.AppendLine("rmdir /s /q \"" + workRoot.TrimEnd(new char[] { '\\' }) + "\" >NUL 2>&1");
 
             File.WriteAllText(scriptPath, cmd.ToString(), Encoding.Default);
 
