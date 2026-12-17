@@ -12,11 +12,10 @@ _pronounced "**scr**een **c**o**py**"_
 This application mirrors Android devices (video and audio) connected via USB or
 [TCP/IP](doc/connection.md#tcpip-wireless) and allows control using the
 computer's keyboard and mouse. It does not require _root_ access or an app
-installed on the device. It works on _Linux_, _Windows_, and _macOS_.
+installed on the device. It works on _Linux_ and _Windows_.
 
 [![Linux](https://img.shields.io/badge/Linux-download-orange?style=for-the-badge&logo=linux)](doc/linux.md)&nbsp;
 [![Windows](https://img.shields.io/badge/Windows-download-blue?style=for-the-badge&logo=windows)](doc/windows.md)&nbsp;
-[![macOS](https://img.shields.io/badge/macOS-download-brightgreen?style=for-the-badge&logo=apple)](doc/macos.md)&nbsp;
 
 ![screenshot](assets/screenshot-debian-600.jpg)
 
@@ -80,7 +79,6 @@ Note that USB debugging is not required to run scrcpy in [OTG mode](doc/otg.md).
 
  - [Linux](doc/linux.md)
  - [Windows](doc/windows.md) (read [how to run](doc/windows.md#run))
- - [macOS](doc/macos.md)
 
 
 ## Must-know tips

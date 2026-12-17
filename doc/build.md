@@ -158,29 +158,6 @@ When following the rest of the build instructions below, make sure you use the
 MinGW terminal within MSYS2.
 
 
-### macOS
-
-Install the packages with [Homebrew]:
-
-[Homebrew]: https://brew.sh/
-
-```bash
-# runtime dependencies
-brew install sdl3 ffmpeg libusb
-
-# client build dependencies
-brew install pkg-config meson
-```
-
-Additionally, if you want to build the server, install Java 17 from Caskroom, and
-make it available from the `PATH`:
-
-```bash
-brew install openjdk@17
-export JAVA_HOME="$(/usr/libexec/java_home --version 1.17)"
-export PATH="$JAVA_HOME/bin:$PATH"
-```
-
 ### Docker
 
 See [pierlon/scrcpy-docker](https://github.com/pierlon/scrcpy-docker).
