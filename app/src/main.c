@@ -36,6 +36,9 @@ main_scrcpy(int argc, char *argv[]) {
     printf("scrcpy " SCRCPY_VERSION
            " <https://github.com/Genymobile/scrcpy>\n");
 
+    // Configure logs before parsing the arguments, which may log messages
+    sc_log_configure();
+
     struct scrcpy_cli_args args = {
         .opts = scrcpy_options_default,
         .help = false,
@@ -51,12 +54,10 @@ main_scrcpy(int argc, char *argv[]) {
 
     bool term_title_saved = false;
 
-    if (!scrcpy_parse_args(&args, argc, argv)) {
+    if (!scrcpy_init_from_argv(&args, argc, argv)) {
         ret = SCRCPY_EXIT_FAILURE;
         goto end;
     }
-
-    sc_set_log_level(args.opts.log_level);
 
     if (args.opts.update_terminal_title) {
         sc_term_save_title();
@@ -76,10 +77,6 @@ main_scrcpy(int argc, char *argv[]) {
         goto end;
     }
 
-#ifdef SCRCPY_LAVF_REQUIRES_REGISTER_ALL
-    av_register_all();
-#endif
-
 #ifdef HAVE_V4L2
     if (args.opts.v4l2_device) {
         avdevice_register_all();
@@ -90,8 +87,6 @@ main_scrcpy(int argc, char *argv[]) {
         ret = SCRCPY_EXIT_FAILURE;
         goto end;
     }
-
-    sc_log_configure();
 
     if (!sc_main_thread_init()) {
         ret = SCRCPY_EXIT_FAILURE;

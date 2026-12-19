@@ -361,8 +361,8 @@ sc_input_manager_process_text_input(struct sc_input_manager *im,
         return;
     }
 
-    if (sc_shortcut_mods_is_shortcut_mod(im->sdl_shortcut_mods,
-                                         SDL_GetModState())) {
+    uint16_t mod = sc_sdl_mod_normalize(SDL_GetModState());
+    if (sc_shortcut_mods_is_shortcut_mod(im->sdl_shortcut_mods, mod)) {
         // A shortcut must never generate text events
         return;
     }
@@ -423,10 +423,10 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     bool disconnected = im->disconnected;
 
     SDL_Keycode sdl_keycode = event->key;
-    uint16_t mod = event->mod;
+    uint16_t mod = sc_sdl_mod_normalize(event->mod);
     bool down = event->type == SDL_EVENT_KEY_DOWN;
-    bool ctrl = event->mod & SDL_KMOD_CTRL;
-    bool shift = event->mod & SDL_KMOD_SHIFT;
+    bool ctrl = mod & SDL_KMOD_CTRL;
+    bool shift = mod & SDL_KMOD_SHIFT;
     bool repeat = event->repeat;
 
     // Either the modifier includes a shortcut modifier, or the key
@@ -451,8 +451,8 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     switch (sdl_keycode) {
         case SDLK_F11:
             if (video && !repeat && down) {
-                bool alt = event->mod & SDL_KMOD_ALT;
-                bool super = event->mod & SDL_KMOD_GUI;
+                bool alt = mod & SDL_KMOD_ALT;
+                bool super = mod & SDL_KMOD_GUI;
                 if (!ctrl && !shift && !alt && !super) {
                     sc_screen_toggle_fullscreen(im->screen);
                 }
@@ -550,7 +550,9 @@ sc_input_manager_process_key(struct sc_input_manager *im,
                 }
                 return;
             case SDLK_Q:
-                sc_push_event(SDL_EVENT_QUIT);
+                if (down) {
+                    sc_push_event(SDL_EVENT_QUIT);
+                }
                 return;
         }
 
@@ -731,9 +733,7 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     }
 
     enum sc_keycode keycode = sc_keycode_from_sdl(sdl_keycode);
-    if (keycode == SC_KEYCODE_UNKNOWN) {
-        return;
-    }
+    // Accept SC_KEYCODE_UNKNOWN, as long as the physical scancode is known
 
     enum sc_scancode scancode = sc_scancode_from_sdl(event->scancode);
     if (scancode == SC_SCANCODE_UNKNOWN) {
@@ -745,7 +745,7 @@ sc_input_manager_process_key(struct sc_input_manager *im,
         .keycode = keycode,
         .scancode = scancode,
         .repeat = event->repeat,
-        .mods_state = sc_mods_state_from_sdl(event->mod),
+        .mods_state = sc_mods_state_from_sdl(mod),
     };
 
     assert(im->kp->ops->process_key);
@@ -753,8 +753,8 @@ sc_input_manager_process_key(struct sc_input_manager *im,
 }
 
 static struct sc_position
-sc_input_manager_get_position(struct sc_input_manager *im, int32_t x,
-                                                           int32_t y) {
+sc_input_manager_get_position(struct sc_input_manager *im, float x,
+                                                           float y) {
     if (im->mp->relative_mode) {
         // No absolute position
         return (struct sc_position) {
@@ -940,12 +940,9 @@ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
     bool mouse_relative_mode = im->mp && im->mp->relative_mode;
     if (video && !mouse_relative_mode && event->button == SDL_BUTTON_LEFT
             && event->clicks == 2) {
-        int32_t x = event->x;
-        int32_t y = event->y;
-        SDL_FRect *r = &im->screen->rect;
-        bool outside = x < r->x || x >= r->x + r->w
-                    || y < r->y || y >= r->y + r->h;
-        if (outside) {
+        bool inside =
+            sc_screen_content_contains(im->screen, event->x, event->y);
+        if (!inside) {
             if (down) {
                 sc_screen_resize_to_fit(im->screen);
             }
@@ -1046,7 +1043,7 @@ sc_input_manager_process_mouse_wheel(struct sc_input_manager *im,
         return;
     }
 
-    if (im->camera || !im->kp || im->screen->paused || im->disconnected) {
+    if (im->camera || !im->mp || im->screen->paused || im->disconnected) {
         return;
     }
 
