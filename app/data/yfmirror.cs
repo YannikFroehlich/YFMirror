@@ -5107,11 +5107,77 @@ namespace YFMirror
                 }
             }
 
+            // Only one YFMirror per user session: a second start brings the
+            // running instance back from the tray and exits.
+            bool ownsInstance;
+            Mutex instanceMutex = new Mutex(true, InstanceMutexName, out ownsInstance);
+            if (!ownsInstance)
+            {
+                try
+                {
+                    // Free if the previous owner exited (e.g. self-update restart)
+                    ownsInstance = instanceMutex.WaitOne(0, false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    ownsInstance = true;
+                }
+            }
+            if (!ownsInstance)
+            {
+                if (!forceMinimized)
+                {
+                    try
+                    {
+                        // Let the running instance take the foreground
+                        AllowSetForegroundWindow(-1);
+                        using (EventWaitHandle show = EventWaitHandle.OpenExisting(InstanceShowEventName))
+                        {
+                            show.Set();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+                return 0;
+            }
+
             Theme.EnableDpiAwareness();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(forceMinimized));
+            MainForm form = new MainForm(forceMinimized);
+            ListenForShowRequests(form);
+            Application.Run(form);
+            GC.KeepAlive(instanceMutex);
             return 0;
+        }
+
+        private const string InstanceMutexName = "Local\\YFMirror.SingleInstance";
+        private const string InstanceShowEventName = "Local\\YFMirror.ShowWindow";
+
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+        private static void ListenForShowRequests(MainForm form)
+        {
+            EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceShowEventName);
+            Thread listener = new Thread(delegate ()
+            {
+                while (show.WaitOne())
+                {
+                    try
+                    {
+                        if (form.IsDisposed) return;
+                        form.BeginInvoke(new MethodInvoker(form.RestoreFromTray));
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
+            listener.IsBackground = true;
+            listener.Start();
         }
     }
 }
