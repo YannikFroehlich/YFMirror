@@ -74,6 +74,7 @@ sc_file_pusher_destroy(struct sc_file_pusher *fp) {
         assert(req);
         sc_file_pusher_request_destroy(req);
     }
+    sc_vecdeque_destroy(&fp->queue);
 }
 
 bool
@@ -124,6 +125,7 @@ request_scan_file(struct sc_file_pusher *fp) {
 
     if (!sc_controller_push_msg(fp->controller, &msg)) {
         LOGW("Could not request 'scan file'");
+        free(msg.scan_file.path);
         return false;
     }
 
