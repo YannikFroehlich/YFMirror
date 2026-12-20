@@ -73,7 +73,7 @@ EOF
 mcs -target:winexe -win32icon:app/data/icon.ico \
     -r:System.Windows.Forms.dll -r:System.Drawing.dll \
     -out:"$WINXX_BUILD_DIR/dist/YFMirror.exe" \
-    app/data/yfmirror.cs "$WINXX_BUILD_DIR/yfmirror-version.cs"
+    app/data/yfmirror/*.cs "$WINXX_BUILD_DIR/yfmirror-version.cs"
 cp app/data/scrcpy.png "$WINXX_BUILD_DIR/dist/"
 cp app/data/disconnected.png "$WINXX_BUILD_DIR/dist/"
 cp app/data/open_a_terminal_here.bat "$WINXX_BUILD_DIR/dist/"
