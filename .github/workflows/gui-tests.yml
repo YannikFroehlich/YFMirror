@@ -1,0 +1,21 @@
+name: YFMirror GUI tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test-gui:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y mono-mcs mono-runtime libmono-system-windows-forms4.0-cil
+
+      - name: Build and run logic tests
+        run: release/test_gui.sh
