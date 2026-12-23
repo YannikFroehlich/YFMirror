@@ -211,11 +211,24 @@ namespace YFMirror
                 string path = SettingsFilePath();
                 string dir = Path.GetDirectoryName(path);
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(path, SerializeIni(), Encoding.UTF8);
+                // Replaced in one step: a crash or full disk while writing must not cost the saved profiles.
+                string temp = path + ".tmp";
+                File.WriteAllText(temp, SerializeIni(), Encoding.UTF8);
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
             }
             catch
             {
             }
+        }
+
+        // Key of the profile for a connected device. Over Wi-Fi this is the hardware serial, so the profile is the
+        // same as over USB. A profile saved for the address itself (older versions) still wins.
+        public string ProfileSerial(AdbDevice device)
+        {
+            return string.IsNullOrEmpty(device.HardwareSerial) || DeviceProfiles.ContainsKey(device.Serial)
+                ? device.Serial
+                : device.HardwareSerial;
         }
 
         public bool HasDeviceProfile(string serial)

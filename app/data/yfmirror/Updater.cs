@@ -34,6 +34,8 @@ namespace YFMirror
     {
         public const string PrimaryRepo = "YannikFroehlich/YFMirror";
         public const string FallbackRepo = "YannikFroehlich/scrcpy";
+        // Shown by local builds; release builds get their version from release/build_windows.sh.
+        private const string DevVersion = "0.0-dev";
 
         private static readonly Regex TagRegex = new Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
         private static readonly Regex UrlRegex = new Regex("\"html_url\"\\s*:\\s*\"(https://github\\.com/[^\"]+/releases/tag/[^\"]+)\"");
@@ -245,46 +247,94 @@ namespace YFMirror
             }
         }
 
-        public static void LaunchApplyScript(string workRoot, string payloadDir, string targetDir, int currentPid)
+        // Closes the mirror windows of this installation, also those left over from an earlier YFMirror run.
+        public static void StopScrcpyIn(string dir)
         {
-            string cleanTarget = targetDir.TrimEnd(new char[] { '\\' });
-            string cleanSource = payloadDir.TrimEnd(new char[] { '\\' });
+            string root = dir.TrimEnd(new char[] { '\\' }) + "\\";
+            foreach (Process p in Process.GetProcessesByName("scrcpy"))
+            {
+                using (p)
+                {
+                    try
+                    {
+                        if (!p.MainModule.FileName.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+                        // Regular close first, so that scrcpy restores the device settings.
+                        if (p.CloseMainWindow() && p.WaitForExit(3000)) continue;
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // already gone
+                    }
+                    catch (Win32Exception)
+                    {
+                        // belongs to another user
+                    }
+                }
+            }
+        }
+
+        // The paths reach the script through the environment, never as text in the file: cmd.exe reads batch
+        // files in the OEM code page, so an umlaut in the user name would break an ANSI or UTF-8 script,
+        // and a "%" in a path would be expanded.
+        // Exit code 0 = updated, 1 = some files could not be replaced. The last line deletes the script itself, so
+        // it must be one line and use "exit" ("exit /b" reads the file again and fails).
+        internal const string ApplyScript =
+            "@echo off\r\n" +
+            "setlocal DisableDelayedExpansion\r\n" +
+            "set \"PATH=%SystemRoot%\\System32;%PATH%\"\r\n" +
+            "set /a TRIES=0\r\n" +
+            ":waitloop\r\n" +
+            "tasklist /FI \"PID eq %YFM_PID%\" /NH 2>NUL | find \" %YFM_PID% \" >NUL\r\n" +
+            "if errorlevel 1 goto apply\r\n" +
+            "set /a TRIES+=1\r\n" +
+            "if %TRIES% GEQ 20 goto apply\r\n" +
+            "ping -n 2 127.0.0.1 >NUL\r\n" +
+            "goto waitloop\r\n" +
+            ":apply\r\n" +
+            "if exist \"%YFM_DST%\\adb.exe\" \"%YFM_DST%\\adb.exe\" kill-server >NUL 2>&1\r\n" +
+            "ping -n 2 127.0.0.1 >NUL\r\n" +
+            "set RESULT=0\r\n" +
+            "robocopy \"%YFM_SRC%\" \"%YFM_DST%\" /E /R:10 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >NUL\r\n" +
+            "if errorlevel 8 set RESULT=1\r\n" +
+            "if not defined YFM_NOSTART start \"\" \"%YFM_DST%\\YFMirror.exe\"\r\n" +
+            "ping -n 3 127.0.0.1 >NUL\r\n" +
+            "rmdir /s /q \"%YFM_WORK%\" >NUL 2>&1 & exit %RESULT%\r\n";
+
+        public static Process LaunchApplyScript(string workRoot, string payloadDir, string targetDir, int currentPid, bool startAfterwards)
+        {
+            char[] slash = new char[] { '\\' };
             string scriptPath = Path.Combine(workRoot, "apply-update.cmd");
+            File.WriteAllText(scriptPath, ApplyScript, Encoding.ASCII);
 
-            StringBuilder cmd = new StringBuilder();
-            cmd.AppendLine("@echo off");
-            cmd.AppendLine("setlocal");
-            cmd.AppendLine("set \"PID=" + currentPid + "\"");
-            cmd.AppendLine("set \"SRC=" + cleanSource + "\"");
-            cmd.AppendLine("set \"DST=" + cleanTarget + "\"");
-            cmd.AppendLine("set /a TRIES=0");
-            cmd.AppendLine(":waitloop");
-            cmd.AppendLine("tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL");
-            cmd.AppendLine("if not errorlevel 1 (");
-            cmd.AppendLine("  set /a TRIES+=1");
-            cmd.AppendLine("  if %TRIES% LSS 20 (");
-            cmd.AppendLine("    timeout /t 1 /nobreak >NUL");
-            cmd.AppendLine("    goto waitloop");
-            cmd.AppendLine("  )");
-            cmd.AppendLine(")");
-            cmd.AppendLine("if exist \"%DST%\\adb.exe\" \"%DST%\\adb.exe\" kill-server >NUL 2>&1");
-            cmd.AppendLine("timeout /t 1 /nobreak >NUL");
-            cmd.AppendLine("robocopy \"%SRC%\" \"%DST%\" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >NUL");
-            cmd.AppendLine("if %ERRORLEVEL% GEQ 8 (");
-            cmd.AppendLine("  xcopy /E /Y /I /Q \"%SRC%\\*\" \"%DST%\\\" >NUL");
-            cmd.AppendLine(")");
-            cmd.AppendLine("start \"\" \"%DST%\\YFMirror.exe\"");
-            cmd.AppendLine("timeout /t 2 /nobreak >NUL");
-            cmd.AppendLine("rmdir /s /q \"" + workRoot.TrimEnd(new char[] { '\\' }) + "\" >NUL 2>&1");
-
-            File.WriteAllText(scriptPath, cmd.ToString(), Encoding.Default);
-
-            Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + scriptPath + "\"")
+            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/d /c \"\"" + scriptPath + "\"\"")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WorkingDirectory = Path.GetTempPath()
-            });
+            };
+            psi.EnvironmentVariables["YFM_PID"] = currentPid.ToString();
+            psi.EnvironmentVariables["YFM_SRC"] = payloadDir.TrimEnd(slash);
+            psi.EnvironmentVariables["YFM_DST"] = targetDir.TrimEnd(slash);
+            psi.EnvironmentVariables["YFM_WORK"] = workRoot.TrimEnd(slash);
+            if (!startAfterwards) psi.EnvironmentVariables["YFM_NOSTART"] = "1";
+            return Process.Start(psi);
+        }
+
+        // Throws unless the release lists a checksum for this file and it matches: without one, a damaged or
+        // swapped download would be installed unnoticed.
+        public static void VerifyChecksum(string checksumsText, string assetName, string filePath)
+        {
+            string expected = ParseSha256ForAsset(checksumsText, assetName);
+            if (string.IsNullOrEmpty(expected))
+            {
+                throw new Exception("Das Release enthält keine SHA-256-Prüfsumme für " + assetName + ". Update aus Sicherheitsgründen abgebrochen.");
+            }
+            if (!string.Equals(expected, ComputeFileSha256(filePath), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new Exception("SHA-256-Prüfsumme stimmt nicht überein! Update aus Sicherheitsgründen abgebrochen.");
+            }
         }
 
         public static string GetCurrentVersion()
@@ -299,7 +349,7 @@ namespace YFMirror
                 }
             }
 
-            return "4.1";
+            return DevVersion;
         }
 
         // The installer writes the version for "Apps" and YFAppCenter once; the in-app update only swaps files.
@@ -324,7 +374,7 @@ namespace YFMirror
 
         public static string FormatDisplayVersion(string raw)
         {
-            if (string.IsNullOrEmpty(raw)) return "v4.1";
+            if (string.IsNullOrEmpty(raw)) return "v" + DevVersion;
             string trimmed = raw.Trim();
             return (trimmed.StartsWith("v") || trimmed.StartsWith("V")) ? trimmed : "v" + trimmed;
         }

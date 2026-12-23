@@ -44,15 +44,129 @@ namespace YFMirror
 
     internal static class AdbHelpers
     {
+        private static readonly Regex DeviceLine = new Regex(@"^(\S+)\s+(device|unauthorized|authorizing|offline)\b(.*)$");
+        private static readonly Regex ModelRegex = new Regex(@"model:(\S+)");
+        private static readonly Regex MdnsSerialRegex = new Regex(@"^adb-(.+)-[^-.]+\._adb-tls-connect\b");
+        private static readonly Regex SerialRegex = new Regex(@"^[A-Za-z0-9._:-]+$");
         private static readonly Regex RouteSrcRegex = new Regex(@"\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b");
         private static readonly Regex InetAddrRegex = new Regex(@"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/");
         private static readonly Regex MdnsLineRegex = new Regex(@"^(\S+)\s+(_adb-tls-(?:connect|pairing)\._tcp\.?)\s+(\S+:\d+)\s*$");
         private static readonly Regex PkgRegex = new Regex(@"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$");
 
+        // Runs a command line tool and returns stdout, or stderr if stdout is empty.
+        // Throws TimeoutException (and ends the tool) if it does not finish in time.
+        public static string RunCapture(string exe, string args, string workingDirectory, int timeoutMs)
+        {
+            StringBuilder stdout = new StringBuilder();
+            StringBuilder stderr = new StringBuilder();
+            object gate = new object();
+            int openStreams = 2;
+
+            using (Process p = new Process())
+            {
+                p.StartInfo = new ProcessStartInfo(exe, args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    // adb and scrcpy write UTF-8 (app names with umlauts)
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    WorkingDirectory = workingDirectory
+                };
+                // Both streams are read at the same time: a full stderr buffer would block the tool otherwise.
+                Action<StringBuilder, string> collect = delegate(StringBuilder target, string line)
+                {
+                    lock (gate)
+                    {
+                        if (line != null)
+                        {
+                            target.Append(line).Append('\n');
+                            return;
+                        }
+                        openStreams--;
+                        Monitor.PulseAll(gate);
+                    }
+                };
+                p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { collect(stdout, e.Data); };
+                p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { collect(stderr, e.Data); };
+                p.Start();
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try
+                    {
+                        p.Kill();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                    catch (Win32Exception)
+                    {
+                    }
+                    throw new TimeoutException(Path.GetFileNameWithoutExtension(exe) + " antwortet nicht (Zeitlimit " + timeoutMs / 1000 + " s).");
+                }
+
+                // The last lines may arrive after the exit. Never wait without a limit: an adb server started by
+                // this call can inherit the pipes and keep them open.
+                lock (gate)
+                {
+                    Stopwatch waited = Stopwatch.StartNew();
+                    while (openStreams > 0 && waited.ElapsedMilliseconds < 1000)
+                    {
+                        Monitor.Wait(gate, 100);
+                    }
+                    return stdout.ToString().Trim().Length == 0 ? stderr.ToString() : stdout.ToString();
+                }
+            }
+        }
+
+        // Parses the output of "adb devices -l".
+        public static List<AdbDevice> ParseDeviceList(string output)
+        {
+            List<AdbDevice> result = new List<AdbDevice>();
+            if (string.IsNullOrEmpty(output)) return result;
+            foreach (string raw in output.Split(new char[] { '\n' }))
+            {
+                Match m = DeviceLine.Match(raw.Trim());
+                if (!m.Success) continue;
+                string serial = m.Groups[1].Value;
+                Match model = ModelRegex.Match(m.Groups[3].Value);
+                result.Add(new AdbDevice
+                {
+                    Serial = serial,
+                    State = m.Groups[2].Value,
+                    DisplayName = model.Success ? model.Groups[1].Value.Replace('_', ' ') : serial,
+                    IsWireless = serial.IndexOf(':') >= 0 || serial.IndexOf("_adb-tls-connect", StringComparison.Ordinal) >= 0
+                });
+            }
+            return result;
+        }
+
+        // "adb-R5CR12345-AbCdEf._adb-tls-connect._tcp" contains the hardware serial; null for "IP:port".
+        public static string ParseMdnsSerial(string adbSerial)
+        {
+            Match m = MdnsSerialRegex.Match(adbSerial ?? "");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        // Parses the output of "getprop ro.serialno"; "" if it is not a usable serial (e.g. an adb error).
+        public static string ParseSerialProperty(string output)
+        {
+            string value = (output ?? "").Trim();
+            return SerialRegex.IsMatch(value) && value != "unknown" ? value : "";
+        }
+
+        // Parses "ip route" or "ip addr". Prefers wlan interfaces: with mobile data on, the first route often
+        // belongs to the mobile network, which the PC cannot reach.
         public static string ParseWifiIp(string output)
         {
             if (string.IsNullOrEmpty(output)) return null;
             string[] lines = output.Split(new char[] { '\n' });
+            string firstRoute = null;
             foreach (string raw in lines)
             {
                 string line = raw.Trim();
@@ -60,9 +174,12 @@ namespace YFMirror
                 if (m.Success)
                 {
                     string ip = m.Groups[1].Value;
-                    if (!ip.StartsWith("127.")) return ip;
+                    if (ip.StartsWith("127.")) continue;
+                    if (line.IndexOf(" dev wlan", StringComparison.Ordinal) >= 0) return ip;
+                    if (firstRoute == null) firstRoute = ip;
                 }
             }
+            if (firstRoute != null) return firstRoute;
             foreach (string raw in lines)
             {
                 string line = raw.Trim();
@@ -168,6 +285,8 @@ namespace YFMirror
         public string State;
         public string DisplayName;
         public bool IsWireless;
+        // Only set for Wi-Fi devices, whose Serial is just an address; empty if it could not be read.
+        public string HardwareSerial;
 
         public string ConnectionLabel
         {

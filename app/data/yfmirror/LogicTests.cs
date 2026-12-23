@@ -170,6 +170,82 @@ namespace YFMirror
                 || !UpdateChecker.IsNewerVersion("v4.1-custom.12", "v4.1-custom.11")
                 || UpdateChecker.IsNewerVersion("v4.1-custom.11", "v4.1-custom.12"))
                 throw new Exception("UpdateChecker custom version comparison failed");
+
+            RunDeviceTests();
+            RunChecksumTests();
+        }
+
+        private static void RunDeviceTests()
+        {
+            // 12. Device list and hardware serials
+            List<AdbDevice> devices = AdbHelpers.ParseDeviceList(
+                "* daemon started successfully\r\n" +
+                "List of devices attached\r\n" +
+                "R5CR12345              device product:gts7l model:SM_T870 device:gts7l transport_id:1\r\n" +
+                "192.168.178.42:5555    device product:gts7l model:SM_T870 device:gts7l transport_id:2\r\n" +
+                "adb-R5CR12345-AbC12d._adb-tls-connect._tcp device model:SM_T870 transport_id:3\r\n" +
+                "ZY22                   unauthorized transport_id:4\r\n");
+            if (devices.Count != 4 || devices[0].DisplayName != "SM T870" || devices[0].IsWireless
+                || !devices[1].IsWireless || !devices[2].IsWireless || devices[3].IsReady || devices[3].DisplayName != "ZY22")
+                throw new Exception("ParseDeviceList failed: " + devices.Count);
+            if (AdbHelpers.ParseMdnsSerial(devices[2].Serial) != "R5CR12345" || AdbHelpers.ParseMdnsSerial(devices[1].Serial) != null)
+                throw new Exception("ParseMdnsSerial failed");
+            if (AdbHelpers.ParseSerialProperty("R5CR12345\r\n") != "R5CR12345"
+                || AdbHelpers.ParseSerialProperty("error: device offline") != "" || AdbHelpers.ParseSerialProperty(null) != "")
+                throw new Exception("ParseSerialProperty failed");
+
+            // Same profile over USB and Wi-Fi, but an old profile for the address keeps working
+            AppSettings s = new AppSettings();
+            devices[1].HardwareSerial = "R5CR12345";
+            s.GetOrCreateDeviceProfile("R5CR12345", "Tab");
+            if (s.ProfileSerial(devices[0]) != "R5CR12345" || s.ProfileSerial(devices[1]) != "R5CR12345")
+                throw new Exception("ProfileSerial must be the hardware serial");
+            s.GetOrCreateDeviceProfile("192.168.178.42:5555", "Tab");
+            if (s.ProfileSerial(devices[1]) != "192.168.178.42:5555")
+                throw new Exception("ProfileSerial must prefer an existing address profile");
+
+            // 13. Wi-Fi address with mobile data on
+            string routes = "10.64.3.0/30 dev rmnet_data1 proto kernel scope link src 10.64.3.2\n"
+                + "192.168.178.0/24 dev wlan0 proto kernel scope link src 192.168.178.42\n";
+            if (AdbHelpers.ParseWifiIp(routes) != "192.168.178.42")
+                throw new Exception("ParseWifiIp must prefer the wlan route: " + AdbHelpers.ParseWifiIp(routes));
+
+            // 14. Quality presets keep the display mode, the default shows the whole screen
+            MirrorProfile p = new MirrorProfile();
+            if (p.Mode != DisplayMode.Letterbox) throw new Exception("Default display mode must not crop");
+            p.Mode = DisplayMode.Stretched;
+            p.ApplyPreset("gaming");
+            p.ApplyPreset("wifi");
+            if (p.Mode != DisplayMode.Stretched) throw new Exception("Quality presets must keep the display mode");
+        }
+
+        private static void RunChecksumTests()
+        {
+            // 15. An update without a matching checksum must never be installed
+            string file = Path.Combine(Path.GetTempPath(), "yfmirror-verify-" + Guid.NewGuid().ToString("N") + ".zip");
+            File.WriteAllText(file, "yfmirror-test", Encoding.ASCII);
+            try
+            {
+                string good = UpdateChecker.ComputeFileSha256(file);
+                UpdateChecker.VerifyChecksum(good + "  a.zip\n", "a.zip", file);
+                foreach (string sums in new string[] { "", good + "  other.zip\n", new string('0', 64) + "  a.zip\n" })
+                {
+                    bool rejected = false;
+                    try
+                    {
+                        UpdateChecker.VerifyChecksum(sums, "a.zip", file);
+                    }
+                    catch (Exception)
+                    {
+                        rejected = true;
+                    }
+                    if (!rejected) throw new Exception("VerifyChecksum accepted: " + sums);
+                }
+            }
+            finally
+            {
+                File.Delete(file);
+            }
         }
 
         private static void Expect(string args, string flag)

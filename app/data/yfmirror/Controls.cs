@@ -120,7 +120,7 @@ namespace YFMirror
 
         public override Size GetPreferredSize(Size proposedSize)
         {
-            Size textSize = TextRenderer.MeasureText(Text, Font);
+            Size textSize = Theme.MeasureText(Text, Font, 0);
             int padX = compact ? Theme.Px(20) : Theme.Px(32);
             int padY = compact ? Theme.Px(12) : Theme.Px(16);
             return new Size(textSize.Width + padX, textSize.Height + padY);
@@ -228,7 +228,7 @@ namespace YFMirror
 
         public override Size GetPreferredSize(Size proposedSize)
         {
-            Size textSize = TextRenderer.MeasureText(Text, Font);
+            Size textSize = Theme.MeasureText(Text, Font, 0);
             return new Size(textSize.Width + Theme.Px(26), textSize.Height + Theme.Px(14));
         }
 
@@ -290,12 +290,8 @@ namespace YFMirror
             int width = (proposedSize.Width > 1 && proposedSize.Width < int.MaxValue / 2)
                 ? proposedSize.Width
                 : (Parent == null ? Theme.Px(560) : Math.Max(Theme.Px(220), Parent.DisplayRectangle.Width - Margin.Horizontal));
-            Size titleSize = TextRenderer.MeasureText(Text, titleFont);
-            Size hintSize = TextRenderer.MeasureText(
-                description,
-                Font,
-                new Size(Math.Max(Theme.Px(140), width - textX), int.MaxValue),
-                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            Size titleSize = Theme.MeasureText(Text, titleFont, 0);
+            Size hintSize = Theme.MeasureText(description, Font, Math.Max(Theme.Px(140), width - textX));
             return new Size(textX + Math.Max(titleSize.Width, hintSize.Width), titleSize.Height + hintSize.Height + Theme.Px(4));
         }
 
@@ -445,6 +441,105 @@ namespace YFMirror
         }
     }
 
+    // Abgerundetes Eingabefeld mit Platzhaltertext.
+    internal sealed class PillTextBox : Panel
+    {
+        private readonly TextBox box;
+        private readonly string placeholder;
+        private bool placeholderShown = true;
+
+        public event EventHandler ValueChanged;
+
+        public PillTextBox(string placeholder, Action onEnter)
+        {
+            this.placeholder = placeholder;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Card;
+            Padding = Theme.Pad(14, 8, 14, 6);
+            Height = Theme.Px(40);
+            Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            Margin = Theme.Pad(0, 0, 10, 0);
+            Cursor = Cursors.IBeam;
+
+            box = new TextBox
+            {
+                Font = new Font("Segoe UI", 11f),
+                BackColor = Theme.Raised,
+                ForeColor = Theme.Muted,
+                BorderStyle = BorderStyle.None,
+                Text = placeholder,
+                AccessibleName = placeholder,
+                Dock = DockStyle.Fill
+            };
+            box.GotFocus += delegate
+            {
+                if (placeholderShown) SetText("", false);
+                Invalidate();
+            };
+            box.LostFocus += delegate
+            {
+                if (box.Text.Trim().Length == 0) SetText(this.placeholder, true);
+                Invalidate();
+            };
+            box.TextChanged += delegate
+            {
+                if (!placeholderShown && ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            };
+            box.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode != Keys.Enter) return;
+                e.SuppressKeyPress = true;
+                onEnter();
+            };
+            Controls.Add(box);
+        }
+
+        // Getrimmter Text, leer solange der Platzhalter sichtbar ist.
+        public string Value
+        {
+            get { return placeholderShown ? "" : box.Text.Trim(); }
+            set
+            {
+                bool empty = string.IsNullOrEmpty(value) && !box.Focused;
+                SetText(empty ? placeholder : value, empty);
+            }
+        }
+
+        private void SetText(string text, bool isPlaceholder)
+        {
+            placeholderShown = isPlaceholder;
+            box.ForeColor = isPlaceholder ? Theme.Muted : Theme.Text;
+            box.Text = text;
+        }
+
+        // Den Fokus bekommt immer das Textfeld, auch ueber Focus() von aussen.
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            box.Focus();
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            base.OnClick(e);
+            box.Focus();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.Card);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Theme.RoundedRectangle(rect, rect.Height / 2f))
+            using (SolidBrush fill = new SolidBrush(Theme.Raised))
+            using (Pen border = new Pen(box.Focused ? Theme.Accent : Theme.Line))
+            {
+                e.Graphics.FillPath(fill, path);
+                e.Graphics.DrawPath(border, path);
+            }
+        }
+    }
+
     // FlowLayoutPanel, das seine Hoehe sauber an die tatsaechliche Breite anpasst (aus YFRemote ControlPage).
     internal sealed class TileFlow : FlowLayoutPanel
     {
@@ -460,6 +555,21 @@ namespace YFMirror
         public override Size GetPreferredSize(Size proposedSize)
         {
             return base.GetPreferredSize(new Size(Math.Max(proposedSize.Width, Width), proposedSize.Height));
+        }
+
+        // Disposes the current tiles and shows the new ones.
+        public void ReplaceTiles(List<Control> tiles)
+        {
+            SuspendLayout();
+            Control[] old = new Control[Controls.Count];
+            Controls.CopyTo(old, 0);
+            Controls.Clear();
+            foreach (Control c in old) c.Dispose();
+            Controls.AddRange(tiles.ToArray());
+            ResumeLayout(true);
+            if (Parent == null) return;
+            Parent.PerformLayout();
+            if (Parent.Parent != null) Parent.Parent.PerformLayout();
         }
 
         protected override void OnSizeChanged(EventArgs e)
@@ -556,6 +666,9 @@ namespace YFMirror
                 Enabled = device.IsReady || mirroring,
                 Margin = new Padding(0)
             };
+
+            // Without a usable device, the space is needed for the status text ("Am Gerät erlauben")
+            wifiActionButton.Visible = wifiActionButton.Enabled;
 
             Controls.Add(wifiActionButton);
             Controls.Add(profileButton);
@@ -682,6 +795,7 @@ namespace YFMirror
             int dot = Theme.Px(8);
             int statusTop = actionButton.Top;
             int statusHeight = actionButton.Height;
+            int statusRight = (wifiActionButton.Enabled ? wifiActionButton : profileButton).Left;
             using (SolidBrush brush = new SolidBrush(dotColor))
             {
                 g.FillEllipse(brush, inset, statusTop + (statusHeight - dot) / 2f, dot, dot);
@@ -691,7 +805,7 @@ namespace YFMirror
                 g,
                 statusText,
                 Font,
-                new Rectangle(inset + dot + Theme.Px(8), statusTop, Math.Max(0, wifiActionButton.Left - inset - dot - Theme.Px(10)), statusHeight),
+                new Rectangle(inset + dot + Theme.Px(8), statusTop, Math.Max(0, statusRight - inset - dot - Theme.Px(10)), statusHeight),
                 statusColor,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
