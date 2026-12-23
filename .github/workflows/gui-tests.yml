@@ -19,3 +19,13 @@ jobs:
 
       - name: Build and run logic tests
         run: release/test_gui.sh
+
+  test-gui-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Build, run logic tests and self-test
+        run: release/test_gui.ps1
