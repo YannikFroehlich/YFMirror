@@ -40,6 +40,9 @@ sc_input_manager_init(struct sc_input_manager *im,
     im->vfinger_invert_x = false;
     im->vfinger_invert_y = false;
 
+    im->panning = false;
+    im->mod = SDL_KMOD_NONE;
+
     im->mouse_buttons_state = 0;
 
     im->last_keycode = SDLK_UNKNOWN;
@@ -772,6 +775,13 @@ sc_input_manager_get_position(struct sc_input_manager *im, float x,
 static void
 sc_input_manager_process_mouse_motion(struct sc_input_manager *im,
                                       const SDL_MouseMotionEvent *event) {
+    if (im->panning) {
+        if (event->which != SDL_TOUCH_MOUSEID) {
+            sc_screen_pan(im->screen, event->xrel, event->yrel);
+        }
+        return;
+    }
+
     if (im->camera || !im->mp || im->screen->paused || im->disconnected) {
         return;
     }
@@ -859,11 +869,35 @@ sc_input_manager_get_binding(const struct sc_mouse_binding_set *bindings,
     }
 }
 
+// MOD+left-click moves the content if it is larger than the window (zoom or
+// render-fit "cover"). Return true if the event is consumed.
+static bool
+sc_input_manager_process_pan_button(struct sc_input_manager *im,
+                                    const SDL_MouseButtonEvent *event) {
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        bool panning = im->panning;
+        im->panning = false;
+        return panning;
+    }
+
+    uint16_t mod = sc_sdl_mod_normalize(im->mod);
+    bool relative_mode = im->mp && im->mp->relative_mode;
+    im->panning = !im->disconnected && !relative_mode
+               && sc_shortcut_mods_is_shortcut_mod(im->sdl_shortcut_mods, mod)
+               && sc_screen_can_pan(im->screen);
+    return im->panning;
+}
+
 static void
 sc_input_manager_process_mouse_button(struct sc_input_manager *im,
                                       const SDL_MouseButtonEvent *event) {
     // some mouse events do not interact with the device, so process the event
     // even if control is disabled
+
+    if (event->button == SDL_BUTTON_LEFT && event->which != SDL_TOUCH_MOUSEID
+            && sc_input_manager_process_pan_button(im, event)) {
+        return;
+    }
 
     if (im->camera || im->disconnected) {
         return;
@@ -1038,7 +1072,14 @@ sc_input_manager_process_mouse_wheel(struct sc_input_manager *im,
                  || (keymod & SDL_KMOD_CTRL);
     if (zoom_mod && im->screen->video && !im->disconnected) {
         if (event->y != 0) {
-            sc_screen_adjust_zoom(im->screen, event->y * 0.05f);
+            float delta = event->y * 0.05f;
+            if (im->mp && im->mp->relative_mode) {
+                // No mouse position
+                sc_screen_adjust_zoom(im->screen, delta);
+            } else {
+                sc_screen_adjust_zoom_at(im->screen, delta, event->mouse_x,
+                                                            event->mouse_y);
+            }
         }
         return;
     }
@@ -1190,6 +1231,7 @@ sc_input_manager_process_file(struct sc_input_manager *im,
 static void
 sc_input_manager_on_device_disconnected(struct sc_input_manager *im) {
     im->disconnected = true;
+    im->panning = false;
 
     struct sc_fps_counter *fps_counter = &im->screen->fps_counter;
     if (sc_fps_counter_is_started(fps_counter)) {
@@ -1206,6 +1248,7 @@ sc_input_manager_handle_event(struct sc_input_manager *im,
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
+            im->mod = event->key.mod;
             sc_input_manager_process_key(im, &event->key);
             break;
         case SDL_EVENT_MOUSE_MOTION:

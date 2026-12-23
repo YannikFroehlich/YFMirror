@@ -36,6 +36,11 @@ struct sc_input_manager {
     bool vfinger_invert_x;
     bool vfinger_invert_y;
 
+    bool panning; // the left button moves the content within the window
+    // Modifiers as of the last key event. Unlike SDL_GetModState(), it is in
+    // sync with the mouse events, which may be handled later than received.
+    SDL_Keymod mod;
+
     uint8_t mouse_buttons_state; // OR of enum sc_mouse_button values
 
     // Tracks the number of identical consecutive shortcut key down events.

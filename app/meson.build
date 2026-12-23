@@ -336,6 +336,9 @@ if get_option('buildtype') == 'debug'
         ['test_vector', [
             'tests/test_vector.c',
         ]],
+        ['test_viewport', [
+            'tests/test_viewport.c',
+        ]],
     ]
 
     foreach t : tests

@@ -23,6 +23,7 @@
 #include "trait/frame_sink.h"
 #include "trait/mouse_processor.h"
 #include "util/thread.h"
+#include "viewport.h"
 
 #ifdef __APPLE__
 # define SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
@@ -75,7 +76,7 @@ struct sc_screen {
 #endif
 
     enum sc_render_fit render_fit;
-    float zoom; // display zoom factor (>= 1.0f)
+    struct sc_viewport viewport; // zoom and offset of the content
 
     struct sc_size frame_size;
     struct sc_size content_size; // rotated frame_size
@@ -182,11 +183,25 @@ sc_screen_hide_window(struct sc_screen *screen);
 void
 sc_screen_toggle_fullscreen(struct sc_screen *screen);
 
-// adjust the display zoom factor by delta
+// adjust the display zoom factor by delta, around the center of the window
 void
 sc_screen_adjust_zoom(struct sc_screen *screen, float delta);
 
-// reset the display zoom factor to 1.0
+// adjust the display zoom factor by delta, around a point expressed in SDL
+// window coordinates
+void
+sc_screen_adjust_zoom_at(struct sc_screen *screen, float delta, float x,
+                         float y);
+
+// return true if a part of the content is outside the window
+bool
+sc_screen_can_pan(struct sc_screen *screen);
+
+// move the content within the window, by an offset in SDL window coordinates
+void
+sc_screen_pan(struct sc_screen *screen, float dx, float dy);
+
+// reset the display zoom factor to 1.0 and center the content
 void
 sc_screen_reset_zoom(struct sc_screen *screen);
 
