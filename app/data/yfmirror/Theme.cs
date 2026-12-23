@@ -109,12 +109,32 @@ namespace YFMirror
             SetWindowTheme(control.Handle, "DarkMode_Explorer", null);
         }
 
+        private static readonly Dictionary<string, Size> measuredTexts = new Dictionary<string, Size>();
+
+        // Text size, wrapped at wrapWidth (0 = one line). Remembers the results: WinForms asks for the preferred
+        // sizes of nested panels again and again, which made opening the settings page take seconds.
+        // UI thread only.
+        public static Size MeasureText(string text, Font font, int wrapWidth)
+        {
+            string key = font.Name + "|" + font.SizeInPoints + "|" + wrapWidth + "|" + text;
+            Size size;
+            if (measuredTexts.TryGetValue(key, out size)) return size;
+
+            size = wrapWidth == 0
+                ? TextRenderer.MeasureText(text, font)
+                : TextRenderer.MeasureText(text, font, new Size(wrapWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            if (measuredTexts.Count >= 2000) measuredTexts.Clear();
+            measuredTexts[key] = size;
+            return size;
+        }
+
         public static Label Hint(string text, int maxLogicalWidth)
         {
             return new Label
             {
                 AutoSize = true,
                 MaximumSize = new Size(Px(maxLogicalWidth), 0),
+                UseMnemonic = false,
                 ForeColor = Muted,
                 Text = text,
                 Margin = Pad(0, 0, 0, 10)
@@ -127,6 +147,7 @@ namespace YFMirror
             {
                 AutoSize = true,
                 Font = new Font("Segoe UI Semibold", 9.5f),
+                UseMnemonic = false,
                 ForeColor = Text,
                 Text = text,
                 Margin = Pad(0, 6, 0, 6)

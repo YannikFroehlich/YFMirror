@@ -1,53 +1,43 @@
-> [!WARNING]
-> **This GitHub repo (<https://github.com/Genymobile/scrcpy>) is the only official
-source for the project. Do not download releases from random websites, even if
-their name contains `scrcpy`.**
+# YFMirror
 
-# scrcpy (v5.1)
+<img src="app/data/scrcpy.png" width="128" height="128" alt="YFMirror" align="right" />
 
-<img src="app/data/scrcpy.svg" width="128" height="128" alt="scrcpy" align="right" />
+YFMirror mirrors Android devices on the computer, connected via USB or Wi-Fi,
+and controls them with keyboard and mouse. On Windows, it comes with a graphical
+interface (in German), so no command line is necessary.
 
-_pronounced "**scr**een **c**o**py**"_
+It is a fork of [scrcpy] 5.1 by Genymobile and Romain Vimont. The mirroring
+itself is their work; YFMirror adds the interface and some features to the
+client. It is not an official scrcpy release: please report problems with
+YFMirror [here][issues], not to the scrcpy project.
 
-This application mirrors Android devices (video and audio) connected via USB or
-[TCP/IP](doc/connection.md#tcpip-wireless) and allows control using the
-computer's keyboard and mouse. It does not require _root_ access or an app
-installed on the device. It works on _Linux_ and _Windows_.
+[scrcpy]: https://github.com/Genymobile/scrcpy
+[issues]: https://github.com/YannikFroehlich/YFMirror/issues
 
-[![Linux](https://img.shields.io/badge/Linux-download-orange?style=for-the-badge&logo=linux)](doc/linux.md)&nbsp;
-[![Windows](https://img.shields.io/badge/Windows-download-blue?style=for-the-badge&logo=windows)](doc/windows.md)&nbsp;
+![YFMirror, devices page](assets/yfmirror-devices.png)
 
-![screenshot](assets/screenshot-debian-600.jpg)
 
-It focuses on:
+## Differences from scrcpy
 
- - **lightness**: native, displays only the device screen
- - **performance**: 30~120fps, depending on the device
- - **quality**: 1920×1080 or above
- - **low latency**: [35~70ms][lowlatency]
- - **low startup time**: ~1 second to display the first image
- - **non-intrusiveness**: nothing is left installed on the Android device
- - **user benefits**: no account, no ads, no internet required
- - **freedom**: free and open source software
+Interface (Windows):
+ - device list with one-click mirroring, updated automatically
+ - connection via Wi-Fi: switch a USB device with one click, enter an address,
+   pair with a code (Android 11+) or search the network
+ - settings for display, quality, audio and comfort, for all devices or per
+   device (the same profile applies via USB and via Wi-Fi)
+ - start single Android apps in their own window, pin favorites
+ - camera mirroring (Android 12+)
+ - system tray, automatic mirroring when a USB device is connected
+ - updates from within the app, verified with SHA-256
 
-[lowlatency]: https://github.com/Genymobile/scrcpy/pull/646
+Client (all platforms):
+ - `--render-fit=cover` fills the window without black bars
+ - zoom with <kbd>Ctrl</kbd>+_mouse wheel_ at the mouse position, move the
+   visible part with <kbd>Alt</kbd>+_left-click and drag_
 
-Its features include:
- - [audio forwarding](doc/audio.md) (Android 11+)
- - [recording](doc/recording.md)
- - [virtual display](doc/virtual-display.md)
- - mirroring with [Android device screen off](doc/device.md#turn-screen-off)
- - [copy-paste](doc/control.md#copy-paste) in both directions
- - [configurable quality](doc/video.md)
- - [camera mirroring](doc/camera.md) (Android 12+)
- - [mirroring as a webcam (V4L2)](doc/v4l2.md) (Linux-only)
- - physical [keyboard][hid-keyboard] and [mouse][hid-mouse] simulation (HID)
- - [gamepad](doc/gamepad.md) support
- - [OTG mode](doc/otg.md)
- - and more…
+All other scrcpy features and [command line options](#user-documentation) are
+available as usual.
 
-[hid-keyboard]: doc/keyboard.md#physical-keyboard-simulation
-[hid-mouse]: doc/mouse.md#physical-mouse-simulation
 
 ## Prerequisites
 
@@ -72,84 +62,39 @@ option is set.
 
 [control]: https://github.com/Genymobile/scrcpy/issues/70#issuecomment-373286323
 
-Note that USB debugging is not required to run scrcpy in [OTG mode](doc/otg.md).
+Note that USB debugging is not required in [OTG mode](doc/otg.md).
 
 
 ## Get the app
 
- - [Linux](doc/linux.md)
- - [Windows](doc/windows.md) (read [how to run](doc/windows.md#run))
+Download the [latest release][releases]:
+
+ - `YFMirror-win64-Setup.exe`: installer for Windows (64-bit), without
+   administrator rights
+ - `YFMirror-win64-….zip`, `YFMirror-win32-….zip`: portable versions, extract
+   and start `YFMirror.exe`
+ - `YFMirror-linux-x86_64-….tar.gz`: client for the command line, without the
+   graphical interface
+
+`SHA256SUMS.txt` contains the checksums.
+
+[releases]: https://github.com/YannikFroehlich/YFMirror/releases/latest
 
 
 ## Must-know tips
 
- - [Reducing resolution](doc/video.md#size) may greatly improve performance
-   (`scrcpy -m1024`)
  - [_Right-click_](doc/mouse.md#mouse-bindings) triggers `BACK`
  - [_Middle-click_](doc/mouse.md#mouse-bindings) triggers `HOME`
  - <kbd>Alt</kbd>+<kbd>f</kbd> toggles [fullscreen](doc/window.md#fullscreen)
+ - <kbd>Alt</kbd>+<kbd>0</kbd> resets the zoom
+ - [Reducing the resolution](doc/video.md#size) may greatly improve performance
  - There are many other [shortcuts](doc/shortcuts.md)
 
 
-## Usage examples
-
-There are a lot of options, [documented](#user-documentation) in separate pages.
-Here are just some common examples.
-
- - Capture the screen in H.265 (better quality), limit the size to 1920, limit
-   the frame rate to 60fps, disable audio, and control the device by simulating
-   a physical keyboard:
-
-    ```bash
-    scrcpy --video-codec=h265 --max-size=1920 --max-fps=60 --no-audio --keyboard=uhid
-    scrcpy --video-codec=h265 -m1920 --max-fps=60 --no-audio -K  # short version
-    ```
-
- - Start VLC in a new virtual display (separate from the device display):
-
-    ```bash
-    scrcpy --new-display=1920x1080 --start-app=org.videolan.vlc
-    ```
-
- - Start VLC in a new _flex_ display using H.265 with a bitrate of 16 Mbps,
-   while keeping the display active so it does not turn off:
-
-    ```bash
-    scrcpy --new-display -x --keep-active --start-app=org.videolan.vlc --video-codec=h265 -b16M
-    ```
-
- - Record the device camera in H.265 at 1920x1080 (and microphone) to an MP4
-   file:
-
-    ```bash
-    scrcpy --video-source=camera --video-codec=h265 --camera-size=1920x1080 --record=file.mp4
-    ```
-
- - Capture the device front camera and expose it as a webcam on the computer (on
-   Linux):
-
-    ```bash
-    scrcpy --video-source=camera --camera-size=1920x1080 --camera-facing=front --v4l2-sink=/dev/video2 --no-playback
-    ```
-
- - Control the device without mirroring by simulating a physical keyboard and
-   mouse (USB debugging not required):
-
-    ```bash
-    scrcpy --otg
-    ```
-
- - Control the device using gamepads plugged into the computer:
-
-    ```bash
-    scrcpy --gamepad=uhid
-    scrcpy -G  # short version
-    ```
-
 ## User documentation
 
-The application provides a lot of features and configuration options. They are
-documented in the following pages:
+The following pages come from scrcpy. They describe the client (`scrcpy.exe`),
+which can also be used directly from the command line:
 
  - [Connection](doc/connection.md)
  - [Video](doc/video.md)
@@ -167,58 +112,28 @@ documented in the following pages:
  - [Camera](doc/camera.md)
  - [Video4Linux](doc/v4l2.md)
  - [Shortcuts](doc/shortcuts.md)
-
-
-## Resources
-
  - [FAQ](FAQ.md)
- - [Translations][wiki] (not necessarily up to date)
- - [Build instructions](doc/build.md)
- - [Developers](doc/develop.md)
- - [Verify release signatures](doc/verify-release.md)
-
-[wiki]: https://github.com/Genymobile/scrcpy/wiki
 
 
-## Articles
+## Development
 
-- [Introducing scrcpy][article-intro]
-- [Scrcpy now works wirelessly][article-tcpip]
-- [Scrcpy 2.0, with audio][article-scrcpy2]
+| Part                     | Location                | Tests
+| ------------------------ | ----------------------- | ----------------------------
+| Interface (C#, WinForms) | `app/data/yfmirror`     | `release/test_gui.ps1` (Windows), `release/test_gui.sh` (Mono)
+| Client (C, SDL3)         | `app/src`               | `release/test_client.sh`
+| Server (Java)            | `server`                | `release/test_server.sh`
 
-[article-intro]: https://blog.rom1v.com/2018/03/introducing-scrcpy/
-[article-tcpip]: https://www.genymotion.com/blog/open-source-project-scrcpy-now-works-wirelessly/
-[article-scrcpy2]: https://blog.rom1v.com/2023/03/scrcpy-2-0-with-audio/
+The interface must compile both with the C# 5 compiler of the .NET Framework and
+with Mono, which builds the releases. Pushing a tag `v*` builds and publishes a
+release.
 
-## Contact
+See also the scrcpy pages about [building](doc/build.md) and
+[developing](doc/develop.md).
 
-You can open an [issue] for bug reports, feature requests or general questions.
-
-For bug reports, please read the [FAQ](FAQ.md) first, you might find a solution
-to your problem immediately.
-
-[issue]: https://github.com/Genymobile/scrcpy/issues
-
-You can also use:
-
- - Reddit: [`r/scrcpy`](https://www.reddit.com/r/scrcpy)
- - BlueSky: [`@scrcpy.bsky.social`](https://bsky.app/profile/scrcpy.bsky.social)
- - Twitter: [`@scrcpy_app`](https://twitter.com/scrcpy_app)
-
-
-## Donate
-
-I'm [@rom1v](https://github.com/rom1v), the author and maintainer of _scrcpy_.
-
-If you appreciate this application, you can [support my open source
-work][donate]:
- - [GitHub Sponsors](https://github.com/sponsors/rom1v)
- - [Liberapay](https://liberapay.com/rom1v/)
- - [PayPal](https://paypal.me/rom2v)
-
-[donate]: https://blog.rom1v.com/about/#support-my-open-source-work
 
 ## License
+
+YFMirror is distributed under the same license as scrcpy.
 
     Copyright (C) 2018 Genymobile
     Copyright (C) 2018-2026 Romain Vimont

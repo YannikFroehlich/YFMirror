@@ -42,7 +42,8 @@ namespace YFMirror
 
     internal sealed class MirrorProfile
     {
-        public DisplayMode Mode = DisplayMode.Cover;
+        // Never cuts anything off: "Cover" shows only a quarter of a portrait phone on a 16:9 full screen.
+        public DisplayMode Mode = DisplayMode.Letterbox;
         public bool StartFullscreen = false;
 
         // Qualitaet & Video (0 = scrcpy-Standard)
@@ -68,7 +69,6 @@ namespace YFMirror
         {
             if (preset == "gaming")
             {
-                Mode = DisplayMode.Cover;
                 MaxSize = 0;
                 MaxFps = 120;
                 BitrateMbps = 16;
@@ -79,7 +79,6 @@ namespace YFMirror
             }
             else if (preset == "wifi")
             {
-                Mode = DisplayMode.Cover;
                 MaxSize = 1280;
                 MaxFps = 60;
                 BitrateMbps = 4;
@@ -88,7 +87,7 @@ namespace YFMirror
             }
             else
             {
-                Mode = DisplayMode.Cover;
+                Mode = DisplayMode.Letterbox;
                 StartFullscreen = false;
                 MaxSize = 0;
                 MaxFps = 0;
@@ -187,7 +186,7 @@ namespace YFMirror
             if (Mode == DisplayMode.Letterbox)
                 return "Zeigt das komplette Handy-Bild unverzerrt. Je nach Seitenverhältnis entstehen schwarze Balken. Im Fenster jederzeit mit Strg+Mausrad oder Alt++ zoombar.";
             if (Mode == DisplayMode.Cover)
-                return "Skaliert proportional hoch, bis das Fenster bzw. Vollbild komplett ohne schwarze Balken ausgefüllt ist (überstehende Kanten werden abgeschnitten, nichts wird verzerrt).";
+                return "Skaliert proportional hoch, bis das Fenster bzw. Vollbild komplett ohne schwarze Balken ausgefüllt ist (überstehende Kanten werden abgeschnitten, nichts wird verzerrt). Den Ausschnitt verschiebst du mit Alt + gedrückter linker Maustaste.";
             if (Mode == DisplayMode.Stretched)
                 return "Füllt das Fenster immer zu 100 % ohne Balken und ohne Abschneiden, streckt dabei aber das Seitenverhältnis.";
             return "Erstellt auf Android ein eigenes virtuelles Display genau in deiner PC-Fenster- oder Vollbildauflösung – komplett ohne Balken, ohne Verzerrung und ohne Abschneiden.";

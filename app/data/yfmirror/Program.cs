@@ -13,7 +13,7 @@
 //        -out:YFMirror.exe app/data/yfmirror/*.cs [version.cs]
 // Tests: release/test_gui.sh (logic tests under Mono), YFMirror.exe --selftest (incl. UI, Windows only)
 //
-// Files: Program.cs (entry point, single instance), MainForm.cs (window and pages),
+// Files: Program.cs (entry point, single instance), MainForm.cs (window, tray), MainForm.*.cs (one file per page),
 // SelfTest.cs (--selftest), LogicTests.cs, Theme.cs, Controls.cs, Profiles.cs,
 // Settings.cs, AdbHelpers.cs, Sessions.cs, Updater.cs.
 

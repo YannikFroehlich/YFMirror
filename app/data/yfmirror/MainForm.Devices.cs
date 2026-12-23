@@ -1,0 +1,762 @@
+// Page "Geräte": device polling, tiles, running scrcpy sessions, Wi-Fi connect and pairing.
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace YFMirror
+{
+    internal sealed partial class MainForm
+    {
+        // Devices page
+        private TileFlow deviceTiles;
+        private Label devicesEmptyLabel;
+        private Label actionErrorLabel;
+        private Label activeModeSummaryLabel;
+        private PillButton refreshButton;
+        private PillTextBox wifiAddressBox;
+        private PillButton wifiConnectButton;
+        private PillButton scanMdnsButton;
+        private Label wifiStatusLabel;
+        private TileFlow recentWifiFlow;
+        private Label recentWifiLabel;
+        private PillButton clearRecentWifiButton;
+        private TileFlow mdnsResultsFlow;
+        private PillTextBox pairAddressBox;
+        private PillTextBox pairCodeBox;
+        private PillButton pairButton;
+        private Label pairStatusLabel;
+        private bool pairingWifi;
+        private bool scanningMdns;
+        private bool switchingWifi;
+        private bool hasInitialDevicePoll;
+        private bool pollingDevices;
+        private bool connectingWifi;
+        private string shownDevicesKey = "";
+        // adb address -> hardware serial of the Wi-Fi devices; only used by the poll thread.
+        private Dictionary<string, string> hardwareSerials = new Dictionary<string, string>();
+        private readonly HashSet<string> knownReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private const string AddressPlaceholder = "IP-Adresse:Port, z. B. 192.168.0.24:5555";
+        private const string PairAddressPlaceholder = "Pairing IP:Port, z. B. 192.168.0.24:37123";
+        private const string PairCodePlaceholder = "6-stelliger Code";
+
+        private Panel BuildDevicesPage()
+        {
+            updateBannerText = Theme.Hint("", 640);
+            updateBannerText.ForeColor = Theme.Text;
+            updateBannerProgress = new AccentProgressBar { Visible = false };
+            bannerInstallButton = new PillButton("Jetzt aktualisieren", ButtonKind.Primary, InstallUpdateAsync);
+            bannerBrowserButton = new PillButton("Im Browser", ButtonKind.Secondary, OpenLatestRelease);
+            updateBannerCard = new Card(
+                "Neue Version verfügbar",
+                Theme.BannerBg,
+                Color.FromArgb(120, Theme.Accent),
+                updateBannerText,
+                updateBannerProgress,
+                Theme.Row(
+                    bannerInstallButton,
+                    bannerBrowserButton,
+                    new PillButton("Ausblenden", ButtonKind.Secondary, DismissUpdateBanner)));
+            updateBannerCard.Visible = false;
+
+            devicesEmptyLabel = Theme.Hint(
+                "Suche nach Geräten... Verbinde ein Android-Gerät per USB mit aktiviertem USB-Debugging oder unten per WLAN.",
+                660);
+            deviceTiles = new TileFlow();
+            actionErrorLabel = Theme.Hint("", 660);
+            actionErrorLabel.ForeColor = Theme.Danger;
+            actionErrorLabel.Visible = false;
+            activeModeSummaryLabel = Theme.Hint("", 660);
+            activeModeSummaryLabel.Margin = Theme.Pad(0, 4, 0, 8);
+            refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, delegate
+            {
+                shownDevicesKey = "";
+                PollDevicesAsync();
+            });
+            PillButton openDisplaySettingsButton = new PillButton("Einstellungen öffnen...", ButtonKind.Secondary, delegate
+            {
+                selectedProfileSerial = null;
+                RefreshProfileSelector();
+                RefreshSettingsUi();
+                ShowPage(SettingsPageId);
+            });
+
+            wifiAddressBox = new PillTextBox(AddressPlaceholder, ConnectWifiAsync);
+            wifiConnectButton = new PillButton("Verbinden", ButtonKind.Primary, ConnectWifiAsync);
+            wifiConnectButton.Margin = new Padding(0);
+
+            TableLayoutPanel wifiRow = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = Theme.Pad(0, 0, 0, 6)
+            };
+            wifiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            wifiRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            wifiRow.Controls.Add(wifiAddressBox, 0, 0);
+            wifiRow.Controls.Add(wifiConnectButton, 1, 0);
+
+            wifiStatusLabel = Theme.Hint("", 660);
+            wifiStatusLabel.Visible = false;
+
+            scanMdnsButton = new PillButton("Netzwerk scannen (mDNS)", ButtonKind.Secondary, ScanMdnsAsync, true);
+            clearRecentWifiButton = new PillButton("Verlauf leeren", ButtonKind.Secondary, ClearRecentWifi, true);
+            clearRecentWifiButton.Visible = false;
+            recentWifiLabel = Theme.FieldLabel("Zuletzt verbunden (1-Klick-Reconnect)");
+            recentWifiLabel.Visible = false;
+            recentWifiFlow = new TileFlow();
+            recentWifiFlow.Visible = false;
+            mdnsResultsFlow = new TileFlow();
+            mdnsResultsFlow.Visible = false;
+
+            // Android 11+ Pairing-Zeile
+            pairAddressBox = new PillTextBox(PairAddressPlaceholder, PairWifiAsync);
+            pairCodeBox = new PillTextBox(PairCodePlaceholder, PairWifiAsync);
+            pairButton = new PillButton("Koppeln", ButtonKind.Primary, PairWifiAsync);
+            pairButton.Margin = new Padding(0);
+
+            TableLayoutPanel pairRow = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = Theme.Pad(0, 0, 0, 6)
+            };
+            pairRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+            pairRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+            pairRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pairRow.Controls.Add(pairAddressBox, 0, 0);
+            pairRow.Controls.Add(pairCodeBox, 1, 0);
+            pairRow.Controls.Add(pairButton, 2, 0);
+
+            pairStatusLabel = Theme.Hint("", 660);
+            pairStatusLabel.Visible = false;
+
+            return CreatePage(
+                "Geräte",
+                "Aktuell per USB oder WLAN verfügbare Android-Geräte direkt am PC spiegeln.",
+                updateBannerCard,
+                new Card(
+                    "Verfügbare Geräte",
+                    devicesEmptyLabel,
+                    deviceTiles,
+                    actionErrorLabel,
+                    activeModeSummaryLabel,
+                    Theme.Row(refreshButton, openDisplaySettingsButton)),
+                new Card(
+                    "Per WLAN verbinden",
+                    Theme.Hint("Adresse eingeben (IP:Port), per mDNS im Netzwerk suchen oder ein USB-Gerät oben per 1-Klick-Button „WLAN“ umstellen.", 660),
+                    wifiRow,
+                    Theme.Row(scanMdnsButton, clearRecentWifiButton),
+                    wifiStatusLabel,
+                    mdnsResultsFlow,
+                    recentWifiLabel,
+                    recentWifiFlow),
+                new Card(
+                    "Mit Pairing-Code koppeln (Android 11+)",
+                    Theme.Hint("Am Handy unter Entwickleroptionen → WLAN-Debugging → „Gerät über Pairing-Code koppeln“ öffnen und Adresse + Code hier eintragen.", 660),
+                    pairRow,
+                    pairStatusLabel));
+        }
+
+        private static string RunAdb(string args)
+        {
+            // Longer than adb itself waits for an unreachable address in "adb connect".
+            return AdbHelpers.RunCapture(ToolPath("adb"), args, AppDir, 30000);
+        }
+
+        private void PollDevicesAsync()
+        {
+            if (pollingDevices || IsDisposed) return;
+            pollingDevices = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<AdbDevice> devices = new List<AdbDevice>();
+                string adbError = null;
+                try
+                {
+                    devices = AdbHelpers.ParseDeviceList(AdbHelpers.RunCapture(ToolPath("adb"), "devices -l", AppDir, 15000));
+                    ResolveHardwareSerials(devices);
+                }
+                catch (Win32Exception)
+                {
+                    adbError = "adb.exe wurde nicht gefunden. Stelle sicher, dass YFMirror vollständig entpackt ist.";
+                }
+                catch (Exception ex)
+                {
+                    adbError = "ADB-Abfrage fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    pollingDevices = false;
+                    ApplyDeviceList(devices, adbError);
+                });
+            });
+        }
+
+        // Over Wi-Fi the adb serial is only an address that changes. The hardware serial is the one also seen over
+        // USB, so both connections share one profile. Runs on the poll thread, one poll at a time.
+        private void ResolveHardwareSerials(List<AdbDevice> devices)
+        {
+            Dictionary<string, string> resolved = new Dictionary<string, string>();
+            foreach (AdbDevice d in devices)
+            {
+                if (!d.IsWireless || !d.IsReady) continue;
+                string hardware;
+                if (!hardwareSerials.TryGetValue(d.Serial, out hardware))
+                {
+                    hardware = AdbHelpers.ParseMdnsSerial(d.Serial);
+                    if (hardware == null)
+                    {
+                        try
+                        {
+                            hardware = AdbHelpers.ParseSerialProperty(AdbHelpers.RunCapture(
+                                ToolPath("adb"), "-s \"" + d.Serial + "\" shell getprop ro.serialno", AppDir, 5000));
+                        }
+                        catch (Exception)
+                        {
+                            // Falls back to the address until the device reconnects
+                            hardware = "";
+                        }
+                    }
+                }
+                resolved[d.Serial] = hardware;
+                d.HardwareSerial = hardware;
+            }
+            hardwareSerials = resolved;
+        }
+
+        private void ApplyDeviceList(List<AdbDevice> devices, string adbError)
+        {
+            if (adbError != null)
+            {
+                string errorKey = "error:" + adbError;
+                if (shownDevicesKey == errorKey) return;
+                shownDevicesKey = errorKey;
+                lastDevices = new List<AdbDevice>();
+                sidebarStatusLabel.Text = "●  ADB-Fehler";
+                sidebarStatusLabel.ForeColor = Theme.Danger;
+                sidebarCountLabel.Text = "Keine Abfrage möglich";
+                devicesNavButton.SetBadge(null, Theme.Success);
+
+                devicesEmptyLabel.Text = adbError;
+                devicesEmptyLabel.ForeColor = Theme.Danger;
+                devicesEmptyLabel.Visible = true;
+                ReplaceTiles(lastDevices);
+                RebuildTrayMenu();
+                return;
+            }
+
+            // Bekannte Namen fuer Geraete-Profile aktuell halten
+            foreach (AdbDevice d in devices)
+            {
+                if (!string.IsNullOrEmpty(d.DisplayName))
+                {
+                    settings.DeviceNames[settings.ProfileSerial(d)] = d.DisplayName;
+                }
+            }
+
+            // Auto-Spiegeln fuer neu angesteckte bereite USB-Geraete
+            HashSet<string> currentReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<AdbDevice> newlyAttachedUsb = new List<AdbDevice>();
+            foreach (AdbDevice d in devices)
+            {
+                if (d.IsReady && !d.IsWireless)
+                {
+                    currentReadyUsb.Add(d.Serial);
+                    if (hasInitialDevicePoll && !knownReadyUsb.Contains(d.Serial))
+                    {
+                        newlyAttachedUsb.Add(d);
+                    }
+                }
+            }
+            // "adb tcpip" restarts adbd: a device that is being switched to Wi-Fi vanishes from USB for a moment
+            // and must not count as newly attached afterwards.
+            if (!switchingWifi) knownReadyUsb.Clear();
+            foreach (string s in currentReadyUsb) knownReadyUsb.Add(s);
+            hasInitialDevicePoll = true;
+
+            lastDevices = devices;
+            int count = devices.Count;
+            sidebarStatusLabel.Text = "●  ADB bereit";
+            sidebarStatusLabel.ForeColor = count > 0 ? Theme.Success : Theme.Accent;
+            sidebarCountLabel.Text = count == 0
+                ? "Kein Gerät verfügbar"
+                : count == 1 ? "1 Gerät verfügbar" : count + " Geräte verfügbar";
+            devicesNavButton.SetBadge(count > 0 ? count.ToString() : null, Theme.Success);
+
+            devicesEmptyLabel.ForeColor = Theme.Muted;
+            devicesEmptyLabel.Text = "Kein Gerät gefunden. Verbinde ein Android-Gerät per USB mit aktiviertem USB-Debugging oder verbinde es unten per WLAN.";
+            devicesEmptyLabel.Visible = count == 0;
+
+            List<string> keys = new List<string>();
+            foreach (AdbDevice d in devices)
+            {
+                keys.Add(d.Key + "|" + (settings.HasDeviceProfile(settings.ProfileSerial(d)) ? "1" : "0"));
+            }
+            string newKey = string.Join("\n", keys.ToArray());
+
+            if (newKey != shownDevicesKey)
+            {
+                ReplaceTiles(devices);
+                shownDevicesKey = newKey;
+                RefreshProfileSelector();
+                RefreshAppsDeviceSelector();
+                RefreshPinnedAppsUi();
+                RebuildTrayMenu();
+            }
+
+            if (settings.AutoMirrorUsb && newlyAttachedUsb.Count > 0)
+            {
+                foreach (AdbDevice d in newlyAttachedUsb)
+                {
+                    StartMirror(d);
+                }
+            }
+        }
+
+        private void ReplaceTiles(List<AdbDevice> devices)
+        {
+            List<Control> tiles = new List<Control>();
+            foreach (AdbDevice device in devices)
+            {
+                AdbDevice captured = device;
+                string profileSerial = settings.ProfileSerial(captured);
+                bool custom = settings.HasDeviceProfile(profileSerial);
+                bool active = false;
+                bool mirroring = false;
+                foreach (MirrorSession session in sessions)
+                {
+                    if (!string.Equals(session.Serial, captured.Serial, StringComparison.OrdinalIgnoreCase)) continue;
+                    active = true;
+                    if (session.Kind == SessionKind.Mirror) mirroring = true;
+                }
+                Action stop = null;
+                if (active) stop = delegate { StopSessions(captured.Serial); };
+                DeviceTile tile = new DeviceTile(
+                    captured,
+                    custom,
+                    delegate { StartMirror(captured); },
+                    delegate { OpenProfileSettingsFor(profileSerial, captured.DisplayName); },
+                    delegate
+                    {
+                        if (captured.IsWireless) DisconnectWifiDeviceAsync(captured);
+                        else SwitchDeviceToWifiAsync(captured);
+                    },
+                    stop,
+                    mirroring);
+                tiles.Add(tile);
+            }
+            deviceTiles.Visible = devices.Count > 0;
+            deviceTiles.ReplaceTiles(tiles);
+        }
+
+        // Startet scrcpy oder holt das Fenster nach vorne, wenn genau das schon laeuft.
+        private void StartSession(MirrorSession session, string args)
+        {
+            foreach (MirrorSession running in sessions)
+            {
+                if (running.Key == session.Key && !running.StopRequested)
+                {
+                    running.Focus();
+                    return;
+                }
+            }
+            session.Start(ToolPath("scrcpy"), args, AppDir, delegate(MirrorSession ended, int exitCode)
+            {
+                SafeUiInvoke(delegate { OnSessionExited(ended, exitCode); });
+            });
+            sessions.Add(session);
+            // Verzoegert: Der Aufruf kommt oft aus dem Klick auf eine Kachel, die hier ersetzt wird.
+            SafeUiInvoke(RefreshSessionUi);
+        }
+
+        private void StopSessions(string serial)
+        {
+            foreach (MirrorSession session in sessions)
+            {
+                if (string.Equals(session.Serial, serial, StringComparison.OrdinalIgnoreCase)) session.Stop();
+            }
+        }
+
+        private void RefreshSessionUi()
+        {
+            ReplaceTiles(lastDevices);
+            RebuildTrayMenu();
+        }
+
+        private void OnSessionExited(MirrorSession session, int exitCode)
+        {
+            sessions.Remove(session);
+            RefreshSessionUi();
+            if (exitCode == 0 || session.StopRequested) return;
+
+            string message = session.Label + ": " + MirrorSession.DescribeFailure(exitCode, session.GetErrorLines());
+            Label target = session.Kind == SessionKind.App ? appsStatusLabel
+                : session.Kind == SessionKind.Camera ? cameraErrorLabel : actionErrorLabel;
+            target.Text = message;
+            target.ForeColor = Theme.Danger;
+            target.Visible = true;
+
+            // Im Tray oder auf einer anderen Seite (Visible ist dann false) waere die Meldung nicht zu sehen.
+            if (WindowState == FormWindowState.Minimized || !target.Visible)
+            {
+                trayIcon.ShowBalloonTip(5000, "YFMirror", message, ToolTipIcon.Error);
+            }
+        }
+
+        private void StartMirror(AdbDevice device)
+        {
+            actionErrorLabel.Visible = false;
+            if (!device.IsReady)
+            {
+                actionErrorLabel.Text = "Gerät ist im Zustand \"" + device.State + "\" – bitte zuerst USB-Debugging am Gerät bestätigen.";
+                actionErrorLabel.Visible = true;
+                return;
+            }
+
+            try
+            {
+                MirrorProfile profile = settings.GetEffectiveProfile(settings.ProfileSerial(device));
+                string args = profile.BuildScrcpyArgs(device);
+                StartSession(new MirrorSession(device.Serial, SessionKind.Mirror, "", device.DisplayName), args);
+            }
+            catch (Exception ex)
+            {
+                actionErrorLabel.Text = "scrcpy.exe konnte nicht gestartet werden: " + ex.Message;
+                actionErrorLabel.Visible = true;
+            }
+        }
+
+        private void ConnectWifiAsync()
+        {
+            ConnectWifiAddressAsync(wifiAddressBox.Value, null);
+        }
+
+        private void ConnectWifiAddressAsync(string address, string friendlyName)
+        {
+            if (connectingWifi) return;
+            if (string.IsNullOrEmpty(address))
+            {
+                wifiStatusLabel.Text = "Bitte zuerst IP-Adresse und Port eingeben.";
+                wifiStatusLabel.ForeColor = Theme.Warning;
+                wifiStatusLabel.Visible = true;
+                return;
+            }
+
+            connectingWifi = true;
+            wifiConnectButton.Enabled = false;
+            wifiConnectButton.Text = "Verbindet...";
+            wifiStatusLabel.Text = "Verbinde mit " + address + "...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string resultText;
+                bool ok = false;
+                try
+                {
+                    resultText = RunAdb("connect \"" + address + "\"").Trim();
+                    ok = resultText.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                catch (Exception ex)
+                {
+                    resultText = "Verbindung fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    connectingWifi = false;
+                    wifiConnectButton.Enabled = true;
+                    wifiConnectButton.Text = "Verbinden";
+                    wifiStatusLabel.Text = string.IsNullOrEmpty(resultText) ? "Keine Antwort von ADB." : resultText;
+                    wifiStatusLabel.ForeColor = ok ? Theme.Success : Theme.Danger;
+                    wifiStatusLabel.Visible = true;
+                    if (ok)
+                    {
+                        settings.AddRecentWifi(address, friendlyName);
+                        settings.Save();
+                        RefreshRecentWifiUi();
+                        PollDevicesAsync();
+                    }
+                });
+            });
+        }
+
+        private void SwitchDeviceToWifiAsync(AdbDevice device)
+        {
+            if (switchingWifi || !device.IsReady) return;
+            switchingWifi = true;
+            wifiStatusLabel.Text = "Stelle " + device.DisplayName + " auf WLAN um (IP ermitteln & Port 5555 aktivieren)...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string ip = null;
+                string connectOut = null;
+                string err = null;
+                bool ok = false;
+                try
+                {
+                    string routeOut = RunAdb("-s \"" + device.Serial + "\" shell ip route");
+                    ip = AdbHelpers.ParseWifiIp(routeOut);
+                    if (string.IsNullOrEmpty(ip))
+                    {
+                        string addrOut = RunAdb("-s \"" + device.Serial + "\" shell ip -f inet addr show wlan0");
+                        ip = AdbHelpers.ParseWifiIp(addrOut);
+                    }
+                    if (string.IsNullOrEmpty(ip))
+                    {
+                        err = "Konnte keine WLAN-IP auf " + device.DisplayName + " finden. Ist das Gerät im selben WLAN?";
+                    }
+                    else
+                    {
+                        RunAdb("-s \"" + device.Serial + "\" tcpip 5555");
+                        Thread.Sleep(1200);
+                        string target = ip + ":5555";
+                        connectOut = RunAdb("connect \"" + target + "\"").Trim();
+                        ok = connectOut.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!ok)
+                        {
+                            // Ein zweiter kurzer Versuch, falls adbd auf dem Handy etwas laenger brauchte
+                            Thread.Sleep(1000);
+                            connectOut = RunAdb("connect \"" + target + "\"").Trim();
+                            ok = connectOut.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = "WLAN-Wechsel fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    switchingWifi = false;
+                    if (ok && !string.IsNullOrEmpty(ip))
+                    {
+                        string addr = ip + ":5555";
+                        wifiStatusLabel.Text = "Verbunden mit " + addr + " (" + device.DisplayName + ") – USB-Kabel kann jetzt abgezogen werden.";
+                        wifiStatusLabel.ForeColor = Theme.Success;
+                        wifiStatusLabel.Visible = true;
+                        settings.AddRecentWifi(addr, device.DisplayName);
+                        settings.Save();
+                        RefreshRecentWifiUi();
+                        PollDevicesAsync();
+                    }
+                    else
+                    {
+                        wifiStatusLabel.Text = !string.IsNullOrEmpty(err) ? err : (string.IsNullOrEmpty(connectOut) ? "WLAN-Verbindung fehlgeschlagen." : connectOut);
+                        wifiStatusLabel.ForeColor = Theme.Danger;
+                        wifiStatusLabel.Visible = true;
+                    }
+                });
+            });
+        }
+
+        private void DisconnectWifiDeviceAsync(AdbDevice device)
+        {
+            wifiStatusLabel.Text = "Trenne " + device.Serial + "...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string outText;
+                try
+                {
+                    outText = RunAdb("disconnect \"" + device.Serial + "\"").Trim();
+                }
+                catch (Exception ex)
+                {
+                    outText = "Trennen fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    wifiStatusLabel.Text = string.IsNullOrEmpty(outText) ? "WLAN-Verbindung getrennt." : outText;
+                    wifiStatusLabel.ForeColor = Theme.Muted;
+                    wifiStatusLabel.Visible = true;
+                    PollDevicesAsync();
+                });
+            });
+        }
+
+        private void PairWifiAsync()
+        {
+            if (pairingWifi) return;
+            string addr = pairAddressBox.Value;
+            string code = pairCodeBox.Value;
+            if (string.IsNullOrEmpty(addr) || string.IsNullOrEmpty(code))
+            {
+                pairStatusLabel.Text = "Bitte Pairing-Adresse (IP:Port) und 6-stelligen Code eingeben.";
+                pairStatusLabel.ForeColor = Theme.Warning;
+                pairStatusLabel.Visible = true;
+                return;
+            }
+
+            pairingWifi = true;
+            pairButton.Enabled = false;
+            pairButton.Text = "Koppelt...";
+            pairStatusLabel.Text = "Kopple mit " + addr + "...";
+            pairStatusLabel.ForeColor = Theme.Muted;
+            pairStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string resultText;
+                bool ok = false;
+                try
+                {
+                    resultText = RunAdb("pair \"" + addr + "\" \"" + code + "\"").Trim();
+                    ok = resultText.IndexOf("Successfully paired", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                catch (Exception ex)
+                {
+                    resultText = "Pairing fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    pairingWifi = false;
+                    pairButton.Enabled = true;
+                    pairButton.Text = "Koppeln";
+                    pairStatusLabel.Text = ok
+                        ? resultText + " – jetzt oben mit dem normalen WLAN-Debugging-Port verbinden oder Netzwerk scannen."
+                        : (string.IsNullOrEmpty(resultText) ? "Keine Antwort von ADB." : resultText);
+                    pairStatusLabel.ForeColor = ok ? Theme.Success : Theme.Danger;
+                    pairStatusLabel.Visible = true;
+                    if (ok)
+                    {
+                        PollDevicesAsync();
+                    }
+                });
+            });
+        }
+
+        private void ScanMdnsAsync()
+        {
+            if (scanningMdns) return;
+            scanningMdns = true;
+            scanMdnsButton.Enabled = false;
+            scanMdnsButton.Text = "Scannt...";
+            wifiStatusLabel.Text = "Suche WLAN-Debugging-Geräte per mDNS...";
+            wifiStatusLabel.ForeColor = Theme.Muted;
+            wifiStatusLabel.Visible = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<MdnsEntry> found = new List<MdnsEntry>();
+                string err = null;
+                try
+                {
+                    string output = RunAdb("mdns services");
+                    found = AdbHelpers.ParseMdnsServices(output);
+                }
+                catch (Exception ex)
+                {
+                    err = "mDNS-Scan fehlgeschlagen: " + ex.Message;
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    scanningMdns = false;
+                    scanMdnsButton.Enabled = true;
+                    scanMdnsButton.Text = "Netzwerk scannen (mDNS)";
+
+                    List<Control> tiles = new List<Control>();
+
+                    if (err != null)
+                    {
+                        wifiStatusLabel.Text = err;
+                        wifiStatusLabel.ForeColor = Theme.Danger;
+                        mdnsResultsFlow.Visible = false;
+                    }
+                    else if (found.Count == 0)
+                    {
+                        wifiStatusLabel.Text = "Keine WLAN-Debugging-Dienste per mDNS gefunden. Stelle sicher, dass WLAN-Debugging am Handy aktiv ist.";
+                        wifiStatusLabel.ForeColor = Theme.Muted;
+                        mdnsResultsFlow.Visible = false;
+                    }
+                    else
+                    {
+                        wifiStatusLabel.Text = found.Count + " mDNS-Dienst(e) gefunden – anklicken zum Verbinden oder Koppeln:";
+                        wifiStatusLabel.ForeColor = Theme.Success;
+                        foreach (MdnsEntry entry in found)
+                        {
+                            MdnsEntry captured = entry;
+                            string text = (captured.IsPairing ? "Koppeln: " : "Verbinden: ") + captured.Address;
+                            PillButton btn = new PillButton(text, ButtonKind.Secondary, delegate
+                            {
+                                if (captured.IsPairing)
+                                {
+                                    pairAddressBox.Value = captured.Address;
+                                    pairCodeBox.Focus();
+                                }
+                                else
+                                {
+                                    ConnectWifiAddressAsync(captured.Address, null);
+                                }
+                            }, true);
+                            tiles.Add(btn);
+                        }
+                        mdnsResultsFlow.Visible = true;
+                    }
+                    mdnsResultsFlow.ReplaceTiles(tiles);
+                });
+            });
+        }
+
+        private void RefreshRecentWifiUi()
+        {
+            List<Control> tiles = new List<Control>();
+
+            foreach (WifiEntry w in settings.RecentWifi)
+            {
+                WifiEntry captured = w;
+                string label = string.IsNullOrEmpty(captured.Name)
+                    ? captured.Address
+                    : captured.Name + " · " + captured.Address;
+                PillButton btn = new PillButton(label, ButtonKind.Secondary, delegate
+                {
+                    ConnectWifiAddressAsync(captured.Address, captured.Name);
+                }, true);
+                tiles.Add(btn);
+            }
+
+            bool hasAny = settings.RecentWifi.Count > 0;
+            recentWifiLabel.Visible = hasAny;
+            recentWifiFlow.Visible = hasAny;
+            clearRecentWifiButton.Visible = hasAny;
+            recentWifiFlow.ReplaceTiles(tiles);
+        }
+
+        private void ClearRecentWifi()
+        {
+            settings.RecentWifi.Clear();
+            settings.Save();
+            RefreshRecentWifiUi();
+        }
+    }
+}

@@ -11,8 +11,6 @@
 #include "util/sdl.h"
 
 #define DISPLAY_MARGINS 96
-#define SC_SCREEN_ZOOM_MIN 1.0f
-#define SC_SCREEN_ZOOM_MAX 4.0f
 
 #define DOWNCAST(SINK) container_of(SINK, struct sc_screen, frame_sink)
 
@@ -214,7 +212,7 @@ sc_screen_is_relative_mode(struct sc_screen *screen) {
 static void
 compute_content_rect(struct sc_size window_size, struct sc_size content_size,
                      bool is_icon, enum sc_render_fit render_fit,
-                     float zoom, SDL_FRect *rect) {
+                     SDL_FRect *rect) {
     // Only upscale video frames, not icon
     if (is_icon) {
         if (content_size.width <= window_size.width
@@ -234,13 +232,13 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
         rect->y = MAX(0, y);
         rect->w = content_size.width;
         rect->h = content_size.height;
-        goto apply_zoom;
+        return;
     } else if (render_fit == SC_RENDER_FIT_STRETCHED) {
         rect->x = 0;
         rect->y = 0;
         rect->w = window_size.width;
         rect->h = window_size.height;
-        goto apply_zoom;
+        return;
     }
 
     assert(is_icon || render_fit == SC_RENDER_FIT_LETTERBOX
@@ -251,7 +249,7 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
         rect->y = 0;
         rect->w = window_size.width;
         rect->h = window_size.height;
-        goto apply_zoom;
+        return;
     }
 
     bool cover = !is_icon && render_fit == SC_RENDER_FIT_COVER;
@@ -271,16 +269,6 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
                                              / content_size.height;
         rect->x = (window_size.width - rect->w) / 2.f;
     }
-
-apply_zoom:
-    if (!is_icon && zoom > SC_SCREEN_ZOOM_MIN) {
-        float cx = rect->x + rect->w / 2.f;
-        float cy = rect->y + rect->h / 2.f;
-        rect->w *= zoom;
-        rect->h *= zoom;
-        rect->x = cx - rect->w / 2.f;
-        rect->y = cy - rect->h / 2.f;
-    }
 }
 
 static void
@@ -288,7 +276,10 @@ sc_screen_update_content_rect(struct sc_screen *screen) {
     struct sc_size window_size = sc_screen_get_window_size(screen);
     compute_content_rect(window_size, screen->content_size,
                          screen->is_icon_active, screen->render_fit,
-                         screen->zoom, &screen->rect);
+                         &screen->rect);
+    if (!screen->is_icon_active) {
+        sc_viewport_apply(&screen->viewport, window_size, &screen->rect);
+    }
 }
 
 // render the texture to the renderer
@@ -559,7 +550,7 @@ sc_screen_init(struct sc_screen *screen,
     screen->camera = params->camera;
     screen->window_aspect_ratio_lock = params->window_aspect_ratio_lock;
     screen->render_fit = params->render_fit;
-    screen->zoom = SC_SCREEN_ZOOM_MIN;
+    sc_viewport_init(&screen->viewport);
     screen->flex_display = params->flex_display;
 
     screen->bg.r = (params->background_color >> 16) & 0xFF;
@@ -1143,40 +1134,85 @@ render_fit_name(enum sc_render_fit render_fit) {
     }
 }
 
-void
-sc_screen_adjust_zoom(struct sc_screen *screen, float delta) {
-    assert(screen->video);
-
-    float next = screen->zoom + delta;
-    if (next < SC_SCREEN_ZOOM_MIN) {
-        next = SC_SCREEN_ZOOM_MIN;
-    } else if (next > SC_SCREEN_ZOOM_MAX) {
-        next = SC_SCREEN_ZOOM_MAX;
-    }
-    if (next == screen->zoom) {
-        return;
-    }
-
-    screen->zoom = next;
-    LOGI("Display zoom: %.0f%%", screen->zoom * 100.f);
+static void
+sc_screen_refresh_viewport(struct sc_screen *screen) {
     if (screen->window_shown) {
         sc_screen_render(screen, true);
     }
+}
+
+// x and y are expressed in physical pixels
+static void
+sc_screen_zoom_at(struct sc_screen *screen, float delta, float x, float y) {
+    assert(screen->video);
+
+    if (!screen->window_shown || screen->is_icon_active) {
+        return;
+    }
+
+    float old_zoom = screen->viewport.zoom;
+    SDL_FRect base;
+    compute_content_rect(sc_screen_get_window_size(screen),
+                         screen->content_size, false, screen->render_fit,
+                         &base);
+    sc_viewport_zoom_at(&screen->viewport, old_zoom + delta, &base,
+                        &screen->rect, x, y);
+    if (screen->viewport.zoom != old_zoom) {
+        LOGI("Display zoom: %.0f%%", screen->viewport.zoom * 100.f);
+        sc_screen_refresh_viewport(screen);
+    }
+}
+
+void
+sc_screen_adjust_zoom(struct sc_screen *screen, float delta) {
+    struct sc_size window_size = sc_screen_get_window_size(screen);
+    sc_screen_zoom_at(screen, delta, window_size.width / 2.f,
+                                     window_size.height / 2.f);
+}
+
+void
+sc_screen_adjust_zoom_at(struct sc_screen *screen, float delta, float x,
+                         float y) {
+    float scale = sc_sdl_get_window_pixel_density(screen->window);
+    sc_screen_zoom_at(screen, delta, x * scale, y * scale);
+}
+
+bool
+sc_screen_can_pan(struct sc_screen *screen) {
+    if (!screen->video || !screen->window_shown || screen->is_icon_active) {
+        return false;
+    }
+
+    struct sc_size window_size = sc_screen_get_window_size(screen);
+    // Ignore rounding differences below one pixel
+    return screen->rect.w >= window_size.width + 1.f
+        || screen->rect.h >= window_size.height + 1.f;
+}
+
+void
+sc_screen_pan(struct sc_screen *screen, float dx, float dy) {
+    assert(screen->video);
+    // screen->rect must be initialized to avoid a division by zero
+    assert(screen->rect.w && screen->rect.h);
+
+    float scale = sc_sdl_get_window_pixel_density(screen->window);
+    screen->viewport.pan_x += dx * scale / screen->rect.w;
+    screen->viewport.pan_y += dy * scale / screen->rect.h;
+    // The offsets are limited on rendering
+    sc_screen_refresh_viewport(screen);
 }
 
 void
 sc_screen_reset_zoom(struct sc_screen *screen) {
     assert(screen->video);
 
-    if (screen->zoom == SC_SCREEN_ZOOM_MIN) {
+    if (sc_viewport_is_default(&screen->viewport)) {
         return;
     }
 
-    screen->zoom = SC_SCREEN_ZOOM_MIN;
+    sc_viewport_init(&screen->viewport);
     LOGI("Display zoom reset (100%%)");
-    if (screen->window_shown) {
-        sc_screen_render(screen, true);
-    }
+    sc_screen_refresh_viewport(screen);
 }
 
 void
@@ -1194,7 +1230,7 @@ sc_screen_cycle_render_fit(struct sc_screen *screen) {
             screen->render_fit = SC_RENDER_FIT_LETTERBOX;
             break;
     }
-    screen->zoom = SC_SCREEN_ZOOM_MIN;
+    sc_viewport_init(&screen->viewport);
     LOGI("Render fit mode: %s", render_fit_name(screen->render_fit));
     if (screen->window_shown) {
         sc_screen_render(screen, true);

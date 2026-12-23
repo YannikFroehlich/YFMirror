@@ -36,11 +36,73 @@ namespace YFMirror
             }
         }
 
+        // Runs the real update script on folders with characters that broke it before.
+        private static void TestApplyScript()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "YFMirror-test-" + Guid.NewGuid().ToString("N"));
+            string work = Path.Combine(root, "Jörg & Söhne 100% (Temp)");
+            string source = Path.Combine(work, "extracted");
+            string target = Path.Combine(root, "Größe %PATH% ł!");
+            Process blocker = null;
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(source, "sub"));
+                Directory.CreateDirectory(target);
+                File.WriteAllText(Path.Combine(source, "sub", "new.txt"), "new");
+                File.WriteAllText(Path.Combine(source, "scrcpy.exe"), "new");
+
+                // A running "scrcpy.exe" in the target folder keeps its file locked until StopScrcpyIn()
+                string locked = Path.Combine(target, "scrcpy.exe");
+                File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), locked);
+                blocker = Process.Start(new ProcessStartInfo(locked, "/k") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true });
+                UpdateChecker.StopScrcpyIn(Path.Combine(root, "Größe"));
+                if (blocker.HasExited) throw new Exception("StopScrcpyIn ended a process of another folder");
+                UpdateChecker.StopScrcpyIn(target);
+                if (!blocker.WaitForExit(2000)) throw new Exception("StopScrcpyIn left scrcpy running");
+
+                using (Process script = UpdateChecker.LaunchApplyScript(work, source, target, blocker.Id, false))
+                {
+                    if (!script.WaitForExit(60000)) throw new Exception("Update script did not finish");
+                    if (script.ExitCode != 0) throw new Exception("Update script failed: " + script.ExitCode);
+                }
+                if (File.ReadAllText(locked) != "new" || File.ReadAllText(Path.Combine(target, "sub", "new.txt")) != "new")
+                    throw new Exception("Update script did not copy the files");
+                if (Directory.Exists(work)) throw new Exception("Update script left its work folder behind");
+            }
+            finally
+            {
+                if (blocker != null) blocker.Dispose();
+                Directory.Delete(root, true);
+            }
+        }
+
+        private static void TestRunCapture()
+        {
+            string temp = Path.GetTempPath();
+            // More output on stderr than the pipe holds, before stdout: must not block
+            string output = AdbHelpers.RunCapture("cmd.exe", "/d /c \"(for /L %i in (1,1,3000) do @echo filler line %i 1>&2) & echo done\"", temp, 30000);
+            if (output.Trim() != "done") throw new Exception("RunCapture failed: " + output);
+            if (AdbHelpers.RunCapture("cmd.exe", "/d /c echo problem 1>&2", temp, 10000).Trim() != "problem")
+                throw new Exception("RunCapture must return stderr if stdout is empty");
+
+            Stopwatch elapsed = Stopwatch.StartNew();
+            bool timedOut = false;
+            try
+            {
+                AdbHelpers.RunCapture("ping.exe", "-n 30 127.0.0.1", temp, 500);
+            }
+            catch (TimeoutException)
+            {
+                timedOut = true;
+            }
+            if (!timedOut || elapsed.ElapsedMilliseconds > 10000) throw new Exception("RunCapture did not end a hanging tool");
+        }
+
         private static int RunSelfTest()
         {
             try
             {
-                // 1-8: settings, profiles, parsers and updater (also run in CI, see LogicTests)
+                // Settings, profiles, parsers and updater (also run in CI, see LogicTests)
                 LogicTests.Run();
 
                 AdbDevice d = new AdbDevice { Serial = "R5CR12345", State = "device", DisplayName = "Galaxy Tab S7" };
@@ -81,6 +143,10 @@ namespace YFMirror
                     || MirrorSession.DescribeFailure(2, new string[0]).IndexOf("getrennt", StringComparison.Ordinal) < 0
                     || MirrorSession.DescribeFailure(1, new string[0]).IndexOf("Code 1", StringComparison.Ordinal) < 0)
                     throw new Exception("DescribeFailure failed");
+
+                // 11. Tools that hang or fill stderr, and the update script with a locked file and special characters
+                TestRunCapture();
+                TestApplyScript();
 
                 return 0;
             }
