@@ -29,6 +29,32 @@ namespace YFMirror
         public bool MinimizeToTray = true;
         public bool StartMinimized = false;
         public bool AutoMirrorUsb = false;
+        public bool AutoConnectWifi = true;
+        public bool AutoMirrorWifi = false;
+
+        // Recordings & screenshots; an empty folder stands for the default one
+        public string RecordFolder = "";
+        public bool RecordMp4 = false;
+        public string ScreenshotFolder = "";
+        public bool ScreenshotToClipboard = false;
+
+        // Called after every Save() with the reason of the failure, or null.
+        public Action<string> Saved;
+
+        public string EffectiveRecordFolder
+        {
+            get { return RecordFolder.Length > 0 ? RecordFolder : DefaultFolder(Environment.SpecialFolder.MyVideos); }
+        }
+
+        public string EffectiveScreenshotFolder
+        {
+            get { return ScreenshotFolder.Length > 0 ? ScreenshotFolder : DefaultFolder(Environment.SpecialFolder.MyPictures); }
+        }
+
+        private static string DefaultFolder(Environment.SpecialFolder parent)
+        {
+            return Path.Combine(Environment.GetFolderPath(parent), "YFMirror");
+        }
 
         private const string AutoStartRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string AutoStartValueName = "YFMirror";
@@ -92,6 +118,12 @@ namespace YFMirror
                         currentProfile = null;
                         currentDeviceSerial = null;
                     }
+                    else if (lower == "capture")
+                    {
+                        section = "capture";
+                        currentProfile = null;
+                        currentDeviceSerial = null;
+                    }
                     else if (lower == "apps")
                     {
                         section = "apps";
@@ -122,6 +154,19 @@ namespace YFMirror
                     if (key == "minimize_to_tray") s.MinimizeToTray = MirrorProfile.ParseBool(val);
                     else if (key == "start_minimized") s.StartMinimized = MirrorProfile.ParseBool(val);
                     else if (key == "auto_mirror_usb") s.AutoMirrorUsb = MirrorProfile.ParseBool(val);
+                    else if (key == "auto_connect_wifi") s.AutoConnectWifi = MirrorProfile.ParseBool(val);
+                    else if (key == "auto_mirror_wifi") s.AutoMirrorWifi = MirrorProfile.ParseBool(val);
+                }
+                else if (section == "capture")
+                {
+                    if (key == "record_folder") s.RecordFolder = rawVal;
+                    else if (key == "record_mp4") s.RecordMp4 = MirrorProfile.ParseBool(val);
+                    else if (key == "screenshot_folder") s.ScreenshotFolder = rawVal;
+                    else if (key == "screenshot_clipboard") s.ScreenshotToClipboard = MirrorProfile.ParseBool(val);
+                }
+                else if (section == "wifi" && key == "paused")
+                {
+                    s.PauseWifi(rawVal);
                 }
                 else if (section == "wifi" && key == "recent" && !string.IsNullOrEmpty(rawVal))
                 {
@@ -169,6 +214,14 @@ namespace YFMirror
             sb.AppendLine("minimize_to_tray=" + MirrorProfile.FormatBool(MinimizeToTray));
             sb.AppendLine("start_minimized=" + MirrorProfile.FormatBool(StartMinimized));
             sb.AppendLine("auto_mirror_usb=" + MirrorProfile.FormatBool(AutoMirrorUsb));
+            sb.AppendLine("auto_connect_wifi=" + MirrorProfile.FormatBool(AutoConnectWifi));
+            sb.AppendLine("auto_mirror_wifi=" + MirrorProfile.FormatBool(AutoMirrorWifi));
+            sb.AppendLine();
+            sb.AppendLine("[capture]");
+            sb.AppendLine("record_folder=" + RecordFolder);
+            sb.AppendLine("record_mp4=" + MirrorProfile.FormatBool(RecordMp4));
+            sb.AppendLine("screenshot_folder=" + ScreenshotFolder);
+            sb.AppendLine("screenshot_clipboard=" + MirrorProfile.FormatBool(ScreenshotToClipboard));
 
             if (RecentWifi.Count > 0)
             {
@@ -177,6 +230,7 @@ namespace YFMirror
                 foreach (WifiEntry w in RecentWifi)
                 {
                     sb.AppendLine("recent=" + w.Address + "|" + (w.Name ?? ""));
+                    if (w.Paused) sb.AppendLine("paused=" + w.Address);
                 }
             }
 
@@ -206,9 +260,15 @@ namespace YFMirror
 
         public void Save()
         {
+            string error = SaveTo(SettingsFilePath());
+            if (Saved != null) Saved(error);
+        }
+
+        // Returns the reason if the settings could not be saved, otherwise null.
+        public string SaveTo(string path)
+        {
             try
             {
-                string path = SettingsFilePath();
                 string dir = Path.GetDirectoryName(path);
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 // Replaced in one step: a crash or full disk while writing must not cost the saved profiles.
@@ -216,9 +276,11 @@ namespace YFMirror
                 File.WriteAllText(temp, SerializeIni(), Encoding.UTF8);
                 if (File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
+                return null;
             }
-            catch
+            catch (Exception ex)
             {
+                return ex.Message;
             }
         }
 
@@ -283,6 +345,18 @@ namespace YFMirror
             }
             RecentWifi.Insert(0, new WifiEntry { Address = trimmed, Name = name ?? "" });
             while (RecentWifi.Count > 6) RecentWifi.RemoveAt(RecentWifi.Count - 1);
+        }
+
+        // Returns false if the address is not one of the recent ones.
+        public bool PauseWifi(string address)
+        {
+            foreach (WifiEntry entry in RecentWifi)
+            {
+                if (!string.Equals(AdbHelpers.WithDefaultPort(entry.Address), AdbHelpers.WithDefaultPort(address), StringComparison.OrdinalIgnoreCase)) continue;
+                entry.Paused = true;
+                return true;
+            }
+            return false;
         }
 
         public bool IsAppPinned(string packageName)

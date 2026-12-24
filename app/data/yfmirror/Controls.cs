@@ -594,6 +594,9 @@ namespace YFMirror
         private readonly PillButton actionButton;
         private readonly PillButton profileButton;
         private readonly PillButton wifiActionButton;
+        private readonly PillButton screenshotButton;
+        private readonly PillButton recordButton;
+        private readonly bool hasCaptureRow;
         private readonly Font titleFont = new Font("Segoe UI Semibold", 10.5f);
         private readonly Font glyphFont = new Font("Segoe MDL2 Assets", 14f);
         private readonly Font badgeFont = new Font("Segoe UI Semibold", 8f);
@@ -601,13 +604,21 @@ namespace YFMirror
 
         // onStop != null: Das Geraet wird gerade gespiegelt; "Beenden" steht dann anstelle der WLAN-Taste.
         // mirroring: Davon ist eine normale Spiegelung, die sich nach vorne holen laesst.
-        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction, Action onStop, bool mirroring)
+        // onRecord startet eine Spiegelung mit Aufnahme, deshalb nur, solange keine laeuft.
+        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction, Action onStop, bool mirroring, Action onScreenshot, Action onRecord, bool recording)
         {
             this.hasCustomProfile = hasCustomProfile;
             subtitle = device.Serial + " · " + device.ConnectionLabel;
             glyph = device.IsWireless ? "\uE701" : "\uE8EA";
+            hasCaptureRow = device.IsReady;
 
-            if (onStop != null)
+            if (recording)
+            {
+                statusText = "Nimmt auf";
+                statusColor = Theme.Danger;
+                dotColor = Theme.Danger;
+            }
+            else if (onStop != null)
             {
                 statusText = "Aktiv";
                 statusColor = Theme.Accent;
@@ -673,6 +684,20 @@ namespace YFMirror
             Controls.Add(wifiActionButton);
             Controls.Add(profileButton);
             Controls.Add(actionButton);
+
+            screenshotButton = new PillButton("Screenshot", ButtonKind.Secondary, onScreenshot, true)
+            {
+                Visible = device.IsReady,
+                Margin = new Padding(0)
+            };
+            recordButton = new PillButton("Mit Aufnahme spiegeln", ButtonKind.Secondary, onRecord, true)
+            {
+                Visible = device.IsReady,
+                Enabled = !mirroring,
+                Margin = new Padding(0)
+            };
+            Controls.Add(screenshotButton);
+            Controls.Add(recordButton);
             ResumeLayout(true);
 
             if (device.IsReady)
@@ -684,7 +709,7 @@ namespace YFMirror
 
         public override Size GetPreferredSize(Size proposedSize)
         {
-            return new Size(Theme.Px(360), Theme.Px(140));
+            return new Size(Theme.Px(360), Theme.Px(150));
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -711,7 +736,7 @@ namespace YFMirror
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
-            if (actionButton == null || profileButton == null || wifiActionButton == null)
+            if (actionButton == null || profileButton == null || wifiActionButton == null || recordButton == null)
             {
                 return;
             }
@@ -722,6 +747,15 @@ namespace YFMirror
             Size wifiSize = wifiActionButton.GetPreferredSize(Size.Empty);
             int rowH = Math.Max(startSize.Height, Math.Max(profSize.Height, wifiSize.Height));
             int y = Height - inset - rowH;
+
+            if (hasCaptureRow)
+            {
+                Size recordSize = recordButton.GetPreferredSize(Size.Empty);
+                Size shotSize = screenshotButton.GetPreferredSize(Size.Empty);
+                recordButton.Bounds = new Rectangle(Width - inset - recordSize.Width, y, recordSize.Width, recordSize.Height);
+                screenshotButton.Bounds = new Rectangle(recordButton.Left - gap - shotSize.Width, y, shotSize.Width, shotSize.Height);
+                y -= rowH + gap;
+            }
 
             actionButton.Bounds = new Rectangle(
                 Width - inset - startSize.Width,

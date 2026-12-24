@@ -21,6 +21,8 @@ namespace YFMirror
     {
         public string Address;
         public string Name;
+        // Disconnected by hand: not connected automatically until the user connects it again.
+        public bool Paused;
     }
 
     internal sealed class DeviceAppEntry
@@ -52,6 +54,7 @@ namespace YFMirror
         private static readonly Regex InetAddrRegex = new Regex(@"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/");
         private static readonly Regex MdnsLineRegex = new Regex(@"^(\S+)\s+(_adb-tls-(?:connect|pairing)\._tcp\.?)\s+(\S+:\d+)\s*$");
         private static readonly Regex PkgRegex = new Regex(@"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$");
+        private static readonly Regex PairGuidRegex = new Regex(@"\[guid=([^\]\s]+)\]");
 
         // Runs a command line tool and returns stdout, or stderr if stdout is empty.
         // Throws TimeoutException (and ends the tool) if it does not finish in time.
@@ -193,6 +196,39 @@ namespace YFMirror
             return null;
         }
 
+        // adb lists "192.168.1.5" as "192.168.1.5:5555".
+        public static string WithDefaultPort(string address)
+        {
+            return address.IndexOf(':') < 0 ? address + ":5555" : address;
+        }
+
+        public static bool IsConnectSuccess(string output)
+        {
+            return output != null && output.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // "Successfully paired to 192.168.1.5:37123 [guid=adb-R5CR12345-AbC12d]"; null if there is no guid.
+        public static string ParsePairGuid(string output)
+        {
+            Match m = PairGuidRegex.Match(output ?? "");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        // The service to connect to after pairing: the same device, or at least the same IP address.
+        public static MdnsEntry FindPaired(List<MdnsEntry> services, string guid, string pairAddress)
+        {
+            int colon = pairAddress.LastIndexOf(':');
+            string host = (colon < 0 ? pairAddress : pairAddress.Substring(0, colon)) + ":";
+            MdnsEntry sameHost = null;
+            foreach (MdnsEntry entry in services)
+            {
+                if (entry.IsPairing) continue;
+                if (guid != null && entry.ServiceName == guid) return entry;
+                if (entry.Address.StartsWith(host, StringComparison.Ordinal)) sameHost = entry;
+            }
+            return sameHost;
+        }
+
         public static List<MdnsEntry> ParseMdnsServices(string output)
         {
             List<MdnsEntry> result = new List<MdnsEntry>();
@@ -287,6 +323,12 @@ namespace YFMirror
         public bool IsWireless;
         // Only set for Wi-Fi devices, whose Serial is just an address; empty if it could not be read.
         public string HardwareSerial;
+
+        // The same for all connections of a device, if its hardware serial is known.
+        public string HardwareKey
+        {
+            get { return string.IsNullOrEmpty(HardwareSerial) ? Serial : HardwareSerial; }
+        }
 
         public string ConnectionLabel
         {

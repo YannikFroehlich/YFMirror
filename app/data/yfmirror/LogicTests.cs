@@ -173,6 +173,124 @@ namespace YFMirror
 
             RunDeviceTests();
             RunChecksumTests();
+            RunWifiTests();
+            RunCaptureTests();
+        }
+
+        private static void RunWifiTests()
+        {
+            // 16. Automatic reconnect: growing delay, present and paused devices are left alone
+            AppSettings s = new AppSettings();
+            s.AddRecentWifi("192.168.1.6:5555", "B");
+            s.AddRecentWifi("192.168.1.5", "A");
+            List<AdbDevice> none = new List<AdbDevice>();
+            List<AdbDevice> a = AdbHelpers.ParseDeviceList("192.168.1.5:5555 device model:A\n");
+            DateTime t = new DateTime(2026, 1, 1);
+            WifiReconnect reconnect = new WifiReconnect();
+            if (string.Join(",", reconnect.Due(s.RecentWifi, none, t).ToArray()) != "192.168.1.5:5555,192.168.1.6:5555")
+                throw new Exception("All recent addresses must be due at the start");
+            if (reconnect.Due(s.RecentWifi, a, t).Count != 1) throw new Exception("A listed device must not be due");
+            s.PauseWifi("192.168.1.6:5555");
+            reconnect.Tried("192.168.1.5:5555", t);
+            if (reconnect.Due(s.RecentWifi, none, t.AddSeconds(4)).Count != 0 || reconnect.Due(s.RecentWifi, none, t.AddSeconds(5)).Count != 1)
+                throw new Exception("First retry must wait 5 seconds");
+            for (int i = 0; i < 20; i++) reconnect.Tried("192.168.1.5:5555", t);
+            if (reconnect.Due(s.RecentWifi, none, t.AddSeconds(299)).Count != 0 || reconnect.Due(s.RecentWifi, none, t.AddSeconds(300)).Count != 1)
+                throw new Exception("Retry delay must end at 300 seconds");
+            reconnect.Due(s.RecentWifi, a, t);
+            if (reconnect.Due(s.RecentWifi, none, t).Count != 1) throw new Exception("A lost device must be due at once");
+
+            s.AutoConnectWifi = false;
+            s.AutoMirrorWifi = true;
+            AppSettings loaded = AppSettings.ParseIni(s.SerializeIni());
+            if (loaded.AutoConnectWifi || !loaded.AutoMirrorWifi || loaded.RecentWifi[0].Paused || !loaded.RecentWifi[1].Paused)
+                throw new Exception("Wi-Fi settings roundtrip failed");
+            loaded.AddRecentWifi("192.168.1.6:5555", null);
+            if (loaded.RecentWifi[0].Paused) throw new Exception("Connecting by hand must end the pause");
+
+            // 17. Automatic mirroring: once per device, not if it is known or connected over USB
+            List<AdbDevice> two = AdbHelpers.ParseDeviceList(
+                "192.168.1.5:5555 device model:A\nadb-S1-x._adb-tls-connect._tcp device model:A\n");
+            two[0].HardwareSerial = two[1].HardwareSerial = "S1";
+            HashSet<string> known = new HashSet<string>();
+            if (WifiReconnect.NewlyReady(two, known).Count != 1) throw new Exception("NewlyReady must return a device once");
+            known.Add("S1");
+            if (WifiReconnect.NewlyReady(two, known).Count != 0) throw new Exception("NewlyReady must skip known devices");
+            two.AddRange(AdbHelpers.ParseDeviceList("S1 device model:A\n"));
+            if (WifiReconnect.NewlyReady(two, new HashSet<string>()).Count != 0) throw new Exception("NewlyReady must skip USB devices");
+
+            // 18. Finding a device after pairing
+            string guid = AdbHelpers.ParsePairGuid("Successfully paired to 192.168.1.5:37123 [guid=adb-S1-x]\n");
+            List<MdnsEntry> services = AdbHelpers.ParseMdnsServices(
+                "adb-S1-x _adb-tls-pairing._tcp 192.168.1.5:37123\n" +
+                "adb-S1-x _adb-tls-connect._tcp 192.168.1.5:40001\n" +
+                "adb-S2-y _adb-tls-connect._tcp 192.168.1.50:40002\n");
+            if (guid != "adb-S1-x" || AdbHelpers.ParsePairGuid("Failed") != null
+                || AdbHelpers.FindPaired(services, guid, "10.0.0.1:1").Address != "192.168.1.5:40001"
+                || AdbHelpers.FindPaired(services, null, "192.168.1.50:37123").Address != "192.168.1.50:40002"
+                || AdbHelpers.FindPaired(services, null, "192.168.1.7:37123") != null)
+                throw new Exception("FindPaired failed");
+        }
+
+        private static void RunCaptureTests()
+        {
+            // 19. New profile options, off by default
+            AdbDevice d = new AdbDevice { Serial = "S1", State = "device", DisplayName = "A" };
+            MirrorProfile p = new MirrorProfile();
+            string flags = " --power-off-on-close --mouse=uhid --gamepad=uhid --no-clipboard-autosync";
+            if (p.BuildScrcpyArgs(d) != "-s \"S1\" --window-title=\"YFMirror - A\" --render-fit=letterbox")
+                throw new Exception("Unexpected default arguments: " + p.BuildScrcpyArgs(d));
+            AppSettings s = new AppSettings();
+            p = s.DefaultProfile;
+            p.PowerOffOnClose = p.UhidMouse = p.UhidGamepad = true;
+            p.ClipboardSync = false;
+            s.RecordFolder = "D:\\Videos = Ä";
+            s.RecordMp4 = s.ScreenshotToClipboard = true;
+            AppSettings loaded = AppSettings.ParseIni(s.SerializeIni());
+            if (loaded.RecordFolder != s.RecordFolder || !loaded.RecordMp4 || !loaded.ScreenshotToClipboard || loaded.ScreenshotFolder != "")
+                throw new Exception("Capture settings roundtrip failed");
+            Expect(loaded.DefaultProfile.BuildScrcpyArgs(d), flags);
+            Expect(loaded.DefaultProfile.BuildAppLaunchArgs(d, "com.a", "A", false), flags);
+            if (loaded.DefaultProfile.BuildCameraArgs(d, "back", 0, false).IndexOf("uhid", StringComparison.Ordinal) >= 0)
+                throw new Exception("The camera has no control options");
+
+            string root = Path.Combine(Path.GetTempPath(), "yfmirror-capture-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string file = Captures.NewFile(Path.Combine(root, "x"), "Tab \"7\"/A", ".mkv", new DateTime(2026, 1, 2, 3, 4, 5));
+                if (Path.GetFileName(file) != "Tab _7__A 2026-01-02 03-04-05.mkv" || !Directory.Exists(Path.GetDirectoryName(file)))
+                    throw new Exception("NewFile failed: " + file);
+
+                // 20. A failed save must be reported
+                string blocked = Path.Combine(root, "file");
+                File.WriteAllText(blocked, "");
+                if (s.SaveTo(Path.Combine(blocked, "settings.ini")) == null) throw new Exception("SaveTo must report a failure");
+                string ini = Path.Combine(root, "settings.ini");
+                if (s.SaveTo(ini) != null || s.SaveTo(ini) != null || File.ReadAllText(ini) != s.SerializeIni())
+                    throw new Exception("SaveTo failed");
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+
+            // 21. Screenshot data with a warning in front; a cut-off image is rejected
+            byte[] png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+            byte[] noisy = new byte[png.Length + 9];
+            Array.Copy(png, 0, noisy, 7, png.Length);
+            byte[] cut = new byte[png.Length - 1];
+            Array.Copy(png, cut, cut.Length);
+            byte[] found = Captures.ExtractPng(noisy);
+            if (found == null || Convert.ToBase64String(found) != Convert.ToBase64String(png)
+                || Captures.ExtractPng(cut) != null || Captures.ExtractPng(new byte[0]) != null)
+                throw new Exception("ExtractPng failed");
+
+            // 22. The log keeps the latest lines only
+            SessionLog log = new SessionLog();
+            for (int i = 0; i < SessionLog.MaxLines + 5; i++) log.Add("A", "line " + i + ".");
+            string text = log.GetText();
+            if (text.IndexOf("line 4.", StringComparison.Ordinal) >= 0 || !text.EndsWith("line 2004.", StringComparison.Ordinal))
+                throw new Exception("SessionLog limit failed");
         }
 
         private static void RunDeviceTests()

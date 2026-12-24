@@ -47,6 +47,10 @@ namespace YFMirror
         private string shownDevicesKey = "";
         // adb address -> hardware serial of the Wi-Fi devices; only used by the poll thread.
         private Dictionary<string, string> hardwareSerials = new Dictionary<string, string>();
+        private readonly WifiReconnect wifiReconnect = new WifiReconnect();
+        private bool autoConnectingWifi;
+        // Hardware keys of all devices that were ready in the last poll
+        private readonly HashSet<string> knownReadyHardware = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> knownReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private const string AddressPlaceholder = "IP-Adresse:Port, z. B. 192.168.0.24:5555";
         private const string PairAddressPlaceholder = "Pairing IP:Port, z. B. 192.168.0.24:37123";
@@ -78,6 +82,10 @@ namespace YFMirror
             actionErrorLabel = Theme.Hint("", 660);
             actionErrorLabel.ForeColor = Theme.Danger;
             actionErrorLabel.Visible = false;
+            captureStatusLabel = Theme.Hint("", 660);
+            captureStatusLabel.Visible = false;
+            openCaptureButton = new PillButton("Ordner öffnen", ButtonKind.Secondary, OpenCaptureFolder, true);
+            openCaptureButton.Visible = false;
             activeModeSummaryLabel = Theme.Hint("", 660);
             activeModeSummaryLabel.Margin = Theme.Pad(0, 4, 0, 8);
             refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, delegate
@@ -158,6 +166,8 @@ namespace YFMirror
                     devicesEmptyLabel,
                     deviceTiles,
                     actionErrorLabel,
+                    captureStatusLabel,
+                    openCaptureButton,
                     activeModeSummaryLabel,
                     Theme.Row(refreshButton, openDisplaySettingsButton)),
                 new Card(
@@ -171,7 +181,7 @@ namespace YFMirror
                     recentWifiFlow),
                 new Card(
                     "Mit Pairing-Code koppeln (Android 11+)",
-                    Theme.Hint("Am Handy unter Entwickleroptionen → WLAN-Debugging → „Gerät über Pairing-Code koppeln“ öffnen und Adresse + Code hier eintragen.", 660),
+                    Theme.Hint("Am Handy unter Entwickleroptionen → WLAN-Debugging → „Gerät über Pairing-Code koppeln“ öffnen und Adresse + Code hier eintragen. YFMirror verbindet das Gerät danach automatisch.", 660),
                     pairRow,
                     pairStatusLabel));
         }
@@ -289,10 +299,21 @@ namespace YFMirror
                     }
                 }
             }
+            List<AdbDevice> newlyConnectedWifi = hasInitialDevicePoll
+                ? WifiReconnect.NewlyReady(devices, knownReadyHardware)
+                : new List<AdbDevice>();
             // "adb tcpip" restarts adbd: a device that is being switched to Wi-Fi vanishes from USB for a moment
             // and must not count as newly attached afterwards.
-            if (!switchingWifi) knownReadyUsb.Clear();
+            if (!switchingWifi)
+            {
+                knownReadyUsb.Clear();
+                knownReadyHardware.Clear();
+            }
             foreach (string s in currentReadyUsb) knownReadyUsb.Add(s);
+            foreach (AdbDevice d in devices)
+            {
+                if (d.IsReady) knownReadyHardware.Add(d.HardwareKey);
+            }
             hasInitialDevicePoll = true;
 
             lastDevices = devices;
@@ -322,6 +343,7 @@ namespace YFMirror
                 RefreshProfileSelector();
                 RefreshAppsDeviceSelector();
                 RefreshPinnedAppsUi();
+                RefreshStayAwakeHint();
                 RebuildTrayMenu();
             }
 
@@ -332,6 +354,47 @@ namespace YFMirror
                     StartMirror(d);
                 }
             }
+            if (settings.AutoMirrorWifi)
+            {
+                foreach (AdbDevice d in newlyConnectedWifi)
+                {
+                    string serial = d.Serial;
+                    // After a short dropout the window may still be open: do not bring it to the front.
+                    if (!sessions.Exists(delegate(MirrorSession s) { return s.Serial == serial; })) StartMirror(d);
+                }
+            }
+            AutoConnectWifiAsync();
+        }
+
+        // Connects recently used Wi-Fi devices again. Quiet: an unreachable device is not an error here.
+        private void AutoConnectWifiAsync()
+        {
+            if (!settings.AutoConnectWifi || autoConnectingWifi || connectingWifi || switchingWifi) return;
+            List<string> due = wifiReconnect.Due(settings.RecentWifi, lastDevices, DateTime.UtcNow);
+            if (due.Count == 0) return;
+            autoConnectingWifi = true;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                foreach (string address in due)
+                {
+                    try
+                    {
+                        if (AdbHelpers.IsConnectSuccess(RunAdb("connect \"" + address + "\"")))
+                            sessionLog.Add("WLAN", "Automatisch verbunden: " + address);
+                    }
+                    catch (Exception ex)
+                    {
+                        sessionLog.Add("WLAN", address + ": " + ex.Message);
+                    }
+                }
+                SafeUiInvoke(delegate
+                {
+                    autoConnectingWifi = false;
+                    foreach (string address in due) wifiReconnect.Tried(address, DateTime.UtcNow);
+                    PollDevicesAsync();
+                });
+            });
         }
 
         private void ReplaceTiles(List<AdbDevice> devices)
@@ -344,11 +407,13 @@ namespace YFMirror
                 bool custom = settings.HasDeviceProfile(profileSerial);
                 bool active = false;
                 bool mirroring = false;
+                bool recording = false;
                 foreach (MirrorSession session in sessions)
                 {
                     if (!string.Equals(session.Serial, captured.Serial, StringComparison.OrdinalIgnoreCase)) continue;
                     active = true;
                     if (session.Kind == SessionKind.Mirror) mirroring = true;
+                    if (session.RecordPath != null) recording = true;
                 }
                 Action stop = null;
                 if (active) stop = delegate { StopSessions(captured.Serial); };
@@ -363,7 +428,10 @@ namespace YFMirror
                         else SwitchDeviceToWifiAsync(captured);
                     },
                     stop,
-                    mirroring);
+                    mirroring,
+                    delegate { TakeScreenshotAsync(captured); },
+                    delegate { StartMirror(captured, true); },
+                    recording);
                 tiles.Add(tile);
             }
             deviceTiles.Visible = devices.Count > 0;
@@ -381,6 +449,8 @@ namespace YFMirror
                     return;
                 }
             }
+            session.Log = sessionLog;
+            sessionLog.Add(session.Label, "scrcpy " + args);
             session.Start(ToolPath("scrcpy"), args, AppDir, delegate(MirrorSession ended, int exitCode)
             {
                 SafeUiInvoke(delegate { OnSessionExited(ended, exitCode); });
@@ -408,7 +478,19 @@ namespace YFMirror
         {
             sessions.Remove(session);
             RefreshSessionUi();
+            sessionLog.Add(session.Label, "Beendet (Code " + exitCode + ")");
+            ShowRecordingResult(session);
             if (exitCode == 0 || session.StopRequested) return;
+
+            // 2 = connection lost. If the device is already back, the next poll must see it as new: it was not
+            // mirrored again as long as this window was still open.
+            if (exitCode == 2)
+            {
+                foreach (AdbDevice d in lastDevices)
+                {
+                    if (d.Serial == session.Serial) knownReadyHardware.Remove(d.HardwareKey);
+                }
+            }
 
             string message = session.Label + ": " + MirrorSession.DescribeFailure(exitCode, session.GetErrorLines());
             Label target = session.Kind == SessionKind.App ? appsStatusLabel
@@ -426,6 +508,11 @@ namespace YFMirror
 
         private void StartMirror(AdbDevice device)
         {
+            StartMirror(device, false);
+        }
+
+        private void StartMirror(AdbDevice device, bool record)
+        {
             actionErrorLabel.Visible = false;
             if (!device.IsReady)
             {
@@ -438,11 +525,17 @@ namespace YFMirror
             {
                 MirrorProfile profile = settings.GetEffectiveProfile(settings.ProfileSerial(device));
                 string args = profile.BuildScrcpyArgs(device);
-                StartSession(new MirrorSession(device.Serial, SessionKind.Mirror, "", device.DisplayName), args);
+                MirrorSession session = new MirrorSession(device.Serial, SessionKind.Mirror, "", device.DisplayName);
+                if (record)
+                {
+                    session.RecordPath = Captures.NewFile(settings.EffectiveRecordFolder, device.DisplayName, settings.RecordMp4 ? ".mp4" : ".mkv", DateTime.Now);
+                    args += MirrorProfile.RecordArgs(session.RecordPath);
+                }
+                StartSession(session, args);
             }
             catch (Exception ex)
             {
-                actionErrorLabel.Text = "scrcpy.exe konnte nicht gestartet werden: " + ex.Message;
+                actionErrorLabel.Text = "Spiegelung konnte nicht gestartet werden: " + ex.Message;
                 actionErrorLabel.Visible = true;
             }
         }
@@ -477,7 +570,7 @@ namespace YFMirror
                 try
                 {
                     resultText = RunAdb("connect \"" + address + "\"").Trim();
-                    ok = resultText.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                    ok = AdbHelpers.IsConnectSuccess(resultText);
                 }
                 catch (Exception ex)
                 {
@@ -536,13 +629,13 @@ namespace YFMirror
                         Thread.Sleep(1200);
                         string target = ip + ":5555";
                         connectOut = RunAdb("connect \"" + target + "\"").Trim();
-                        ok = connectOut.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                        ok = AdbHelpers.IsConnectSuccess(connectOut);
                         if (!ok)
                         {
                             // Ein zweiter kurzer Versuch, falls adbd auf dem Handy etwas laenger brauchte
                             Thread.Sleep(1000);
                             connectOut = RunAdb("connect \"" + target + "\"").Trim();
-                            ok = connectOut.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0;
+                            ok = AdbHelpers.IsConnectSuccess(connectOut);
                         }
                     }
                 }
@@ -577,6 +670,7 @@ namespace YFMirror
 
         private void DisconnectWifiDeviceAsync(AdbDevice device)
         {
+            if (settings.PauseWifi(device.Serial)) settings.Save();
             wifiStatusLabel.Text = "Trenne " + device.Serial + "...";
             wifiStatusLabel.ForeColor = Theme.Muted;
             wifiStatusLabel.Visible = true;
@@ -603,6 +697,32 @@ namespace YFMirror
             });
         }
 
+        // Waits until the device announces its address after pairing, and connects it. Returns the address,
+        // "" if adb connected the device itself, or null if it was not found.
+        private static string ConnectPairedDevice(string pairOutput, string pairAddress)
+        {
+            string guid = AdbHelpers.ParsePairGuid(pairOutput);
+            string seen = null;
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(1000);
+                foreach (AdbDevice d in AdbHelpers.ParseDeviceList(RunAdb("devices -l")))
+                {
+                    if (guid != null && d.IsReady && d.Serial.StartsWith(guid + ".", StringComparison.Ordinal)) return "";
+                }
+                MdnsEntry entry = AdbHelpers.FindPaired(AdbHelpers.ParseMdnsServices(RunAdb("mdns services")), guid, pairAddress);
+                if (entry == null) continue;
+                // adb usually connects a paired device itself: only step in if it has not done so a second later.
+                if (seen != entry.Address)
+                {
+                    seen = entry.Address;
+                    continue;
+                }
+                if (AdbHelpers.IsConnectSuccess(RunAdb("connect \"" + entry.Address + "\""))) return entry.Address;
+            }
+            return null;
+        }
+
         private void PairWifiAsync()
         {
             if (pairingWifi) return;
@@ -627,6 +747,7 @@ namespace YFMirror
             {
                 string resultText;
                 bool ok = false;
+                string connected = null;
                 try
                 {
                     resultText = RunAdb("pair \"" + addr + "\" \"" + code + "\"").Trim();
@@ -636,17 +757,36 @@ namespace YFMirror
                 {
                     resultText = "Pairing fehlgeschlagen: " + ex.Message;
                 }
+                if (ok)
+                {
+                    SafeUiInvoke(delegate { pairStatusLabel.Text = "Gekoppelt. Verbinde..."; });
+                    try
+                    {
+                        connected = ConnectPairedDevice(resultText, addr);
+                    }
+                    catch (Exception ex)
+                    {
+                        sessionLog.Add("WLAN", "Verbinden nach dem Koppeln fehlgeschlagen: " + ex.Message);
+                    }
+                }
 
                 SafeUiInvoke(delegate
                 {
                     pairingWifi = false;
                     pairButton.Enabled = true;
                     pairButton.Text = "Koppeln";
-                    pairStatusLabel.Text = ok
-                        ? resultText + " – jetzt oben mit dem normalen WLAN-Debugging-Port verbinden oder Netzwerk scannen."
+                    pairStatusLabel.Text = connected != null
+                        ? "Gekoppelt und verbunden."
+                        : ok ? "Gekoppelt, aber das Gerät wurde im Netzwerk nicht gefunden. Verbinde es oben mit der Adresse, die unter „WLAN-Debugging“ am Handy steht."
                         : (string.IsNullOrEmpty(resultText) ? "Keine Antwort von ADB." : resultText);
-                    pairStatusLabel.ForeColor = ok ? Theme.Success : Theme.Danger;
+                    pairStatusLabel.ForeColor = connected != null ? Theme.Success : ok ? Theme.Warning : Theme.Danger;
                     pairStatusLabel.Visible = true;
+                    if (!string.IsNullOrEmpty(connected))
+                    {
+                        settings.AddRecentWifi(connected, null);
+                        settings.Save();
+                        RefreshRecentWifiUi();
+                    }
                     if (ok)
                     {
                         PollDevicesAsync();

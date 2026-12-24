@@ -40,6 +40,10 @@ namespace YFMirror
         private readonly List<string> errorLines = new List<string>();
         private volatile bool stopRequested;
 
+        // Set before Start()
+        public string RecordPath;
+        public SessionLog Log;
+
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hwnd);
 
@@ -96,7 +100,9 @@ namespace YFMirror
 
         private void CollectLine(string line)
         {
-            if (line == null || line.IndexOf("ERROR:", StringComparison.Ordinal) < 0) return;
+            if (line == null) return;
+            if (Log != null) Log.Add(Label, line);
+            if (line.IndexOf("ERROR:", StringComparison.Ordinal) < 0) return;
             lock (errorLines)
             {
                 if (errorLines.Count < MaxErrorLines) errorLines.Add(line.Trim());
@@ -132,12 +138,14 @@ namespace YFMirror
         public void Stop()
         {
             stopRequested = true;
+            // Killed while it finishes the file, scrcpy would leave a damaged recording behind.
+            int timeoutMs = RecordPath != null ? 30000 : 3000;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
                     process.Refresh();
-                    if (!process.CloseMainWindow() || !process.WaitForExit(3000)) process.Kill();
+                    if (!process.CloseMainWindow() || !process.WaitForExit(timeoutMs)) process.Kill();
                 }
                 catch (InvalidOperationException)
                 {

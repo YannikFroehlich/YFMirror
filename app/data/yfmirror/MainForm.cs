@@ -22,6 +22,7 @@ namespace YFMirror
         private const string DevicesPageId = "devices";
         private const string AppsPageId = "apps";
         private const string SettingsPageId = "settings";
+        private const string LogPageId = "log";
         private const string UpdatesPageId = "updates";
 
         private static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -37,9 +38,11 @@ namespace YFMirror
         private readonly NavButton devicesNavButton;
         private readonly NavButton appsNavButton;
         private readonly NavButton settingsNavButton;
+        private readonly NavButton logNavButton;
         private readonly NavButton updatesNavButton;
         private Label sidebarStatusLabel;
         private Label sidebarCountLabel;
+        private Label saveErrorLabel;
 
         // Tray
         private readonly NotifyIcon trayIcon;
@@ -64,6 +67,7 @@ namespace YFMirror
             currentVersion = UpdateChecker.GetCurrentVersion();
             UpdateChecker.SyncInstalledVersion(AppDir, currentVersion);
             settings = AppSettings.Load();
+            settings.Saved = ShowSaveResult;
             startHidden = forceMinimized || settings.StartMinimized;
             Theme.InitDpi(this);
 
@@ -101,6 +105,7 @@ namespace YFMirror
             devicesNavButton = AddPage(content, DevicesPageId, "Geräte", "\uE8EA", BuildDevicesPage());
             appsNavButton = AddPage(content, AppsPageId, "Apps & Kamera", "\uE71D", BuildAppsPage());
             settingsNavButton = AddPage(content, SettingsPageId, "Einstellungen", "\uE713", BuildSettingsPage());
+            logNavButton = AddPage(content, LogPageId, "Protokoll", "\uE7C3", BuildLogPage());
             updatesNavButton = AddPage(content, UpdatesPageId, "Updates", "\uE895", BuildUpdatesPage());
 
             Panel sidebar = BuildSidebar(appIcon);
@@ -109,7 +114,11 @@ namespace YFMirror
             Controls.Add(sidebar);
 
             pollTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-            pollTimer.Tick += delegate { PollDevicesAsync(); };
+            pollTimer.Tick += delegate
+            {
+                PollDevicesAsync();
+                RefreshLogUi();
+            };
 
             autoUpdateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
             autoUpdateTimer.Tick += delegate { CheckUpdatesAsync(); };
@@ -205,6 +214,11 @@ namespace YFMirror
             };
             navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
+            saveErrorLabel = Theme.Hint("", 190);
+            saveErrorLabel.ForeColor = Theme.Danger;
+            saveErrorLabel.Margin = Theme.Pad(6, 0, 0, 12);
+            saveErrorLabel.Visible = false;
+
             Panel spacer = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), BackColor = Theme.Inset };
             Label sidebarHint = Theme.Hint("Gerät per USB oder WLAN verbinden und anklicken.", 190);
             sidebarHint.Margin = Theme.Pad(6, 0, 0, 0);
@@ -214,12 +228,14 @@ namespace YFMirror
                 devicesNavButton,
                 appsNavButton,
                 settingsNavButton,
+                logNavButton,
                 updatesNavButton,
                 spacer,
+                saveErrorLabel,
                 sidebarStatusLabel,
                 sidebarCountLabel,
                 sidebarHint);
-            navigation.RowStyles[5] = new RowStyle(SizeType.Percent, 100f);
+            navigation.RowStyles[6] = new RowStyle(SizeType.Percent, 100f);
 
             Panel sidebar = new Panel
             {
@@ -408,6 +424,7 @@ namespace YFMirror
                 p.Button.Active = selected;
                 p.Page.Visible = selected;
             }
+            if (id == LogPageId) RefreshLogUi();
         }
 
         private static Panel CreatePage(string title, string subtitle, params Control[] controls)
@@ -452,6 +469,14 @@ namespace YFMirror
             scrollPanel.Controls.Add(layout);
             scrollPanel.HandleCreated += delegate { Theme.UseDarkScrollBars(scrollPanel); };
             return scrollPanel;
+        }
+
+        private void ShowSaveResult(string error)
+        {
+            saveErrorLabel.Visible = error != null;
+            if (error == null) return;
+            saveErrorLabel.Text = "Einstellungen nicht gespeichert: " + error;
+            sessionLog.Add("YFMirror", saveErrorLabel.Text);
         }
 
         private static string ToolPath(string name)

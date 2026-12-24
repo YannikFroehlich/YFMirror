@@ -22,12 +22,17 @@ YFMirror [here][issues], not to the scrcpy project.
 Interface (Windows):
  - device list with one-click mirroring, updated automatically
  - connection via Wi-Fi: switch a USB device with one click, enter an address,
-   pair with a code (Android 11+) or search the network
+   pair with a code (Android 11+, connects automatically afterwards) or search
+   the network
+ - recently used Wi-Fi devices are connected again at the start and after a
+   dropout; a device disconnected by hand stays disconnected
  - settings for display, quality, audio and comfort, for all devices or per
    device (the same profile applies via USB and via Wi-Fi)
  - start single Android apps in their own window, pin favorites
  - camera mirroring (Android 12+)
- - system tray, automatic mirroring when a USB device is connected
+ - record while mirroring (MKV or MP4) and take screenshots with one click
+ - system tray, automatic mirroring when a USB or Wi-Fi device is connected
+ - log of the scrcpy output for troubleshooting
  - updates from within the app, verified with SHA-256
 
 Client (all platforms):

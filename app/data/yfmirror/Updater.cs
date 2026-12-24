@@ -258,8 +258,8 @@ namespace YFMirror
                     try
                     {
                         if (!p.MainModule.FileName.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
-                        // Regular close first, so that scrcpy restores the device settings.
-                        if (p.CloseMainWindow() && p.WaitForExit(3000)) continue;
+                        // Regular close first, so that scrcpy restores the device settings and finishes a recording.
+                        if (p.CloseMainWindow() && p.WaitForExit(30000)) continue;
                         p.Kill();
                         p.WaitForExit(3000);
                     }
