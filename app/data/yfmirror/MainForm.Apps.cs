@@ -44,7 +44,14 @@ namespace YFMirror
         private string selectedCameraFacing = "back";
         private int selectedCameraFps = 0;
         private List<DeviceAppEntry> loadedApps = new List<DeviceAppEntry>();
-        private string loadedAppsSerial = null;
+        // AdbDevice.HardwareKey of the device the list was loaded from
+        private string loadedAppsDevice = null;
+        // Request of a shortcut that waits for its device (e.g. right after the start of YFMirror)
+        // ponytail: a second request within these seconds replaces the first one, use a queue if that ever matters
+        private LaunchRequest pendingLaunch;
+        private DateTime pendingLaunchEnd;
+        private const int LaunchWaitSeconds = 15;
+        private const string AppsIntro = "Klicke auf „Apps vom Gerät laden“, um installierte Apps anzuzeigen und einzeln im eigenen PC-Fenster zu starten.";
         private bool loadingApps;
         private const string AppSearchPlaceholder = "App filtern (Name oder Paketname)...";
         private const int MaxShownApps = 300;
@@ -70,7 +77,7 @@ namespace YFMirror
             cameraErrorLabel.ForeColor = Theme.Danger;
             cameraErrorLabel.Visible = false;
 
-            pinnedAppsLabel = Theme.FieldLabel("Angeheftete Apps (Schnellstart & Tray)");
+            pinnedAppsLabel = Theme.FieldLabel("Angeheftete Apps dieses Geräts (auch im Tray, Rechtsklick für Verknüpfung)");
             pinnedAppsLabel.Visible = false;
             pinnedAppsFlow = new TileFlow();
             pinnedAppsFlow.Visible = false;
@@ -105,7 +112,7 @@ namespace YFMirror
                 "Blendet zusätzlich vorinstallierte Android-System-Apps in der Liste ein.");
             showSystemAppsSwitch.CheckedChanged += delegate { RenderAppsList(); };
 
-            appsStatusLabel = Theme.Hint("Klicke auf „Apps vom Gerät laden“, um installierte Apps anzuzeigen und einzeln im eigenen PC-Fenster zu starten.", 660);
+            appsStatusLabel = Theme.Hint(AppsIntro, 660);
             appsListFlow = new TileFlow();
 
             return CreatePage(
@@ -183,6 +190,20 @@ namespace YFMirror
             loadAppsButton.Enabled = ready > 0 && !loadingApps;
 
             appsDeviceFlow.ReplaceTiles(tiles);
+            DropForeignAppList();
+            RefreshPinnedAppsUi();
+        }
+
+        // The app list belongs to one device. While no device is connected, it stays.
+        private void DropForeignAppList()
+        {
+            AdbDevice current = GetSelectedOrFirstReadyDevice();
+            if (loadedAppsDevice == null || current == null || current.HardwareKey == loadedAppsDevice) return;
+            loadedAppsDevice = null;
+            loadedApps = new List<DeviceAppEntry>();
+            appsStatusLabel.Text = AppsIntro;
+            appsStatusLabel.ForeColor = Theme.Muted;
+            RenderAppsList();
         }
 
         private void RefreshCameraUi()
@@ -268,8 +289,9 @@ namespace YFMirror
                     }
 
                     loadedApps = apps;
-                    loadedAppsSerial = dev.Serial;
+                    loadedAppsDevice = dev.HardwareKey;
                     RenderAppsList();
+                    DropForeignAppList();
                 });
             });
         }
@@ -282,9 +304,17 @@ namespace YFMirror
             bool includeSystem = showSystemAppsSwitch.Checked;
             int matches = 0;
 
-            foreach (DeviceAppEntry app in loadedApps)
+            // Pinned apps first
+            Predicate<DeviceAppEntry> isPinned = delegate(DeviceAppEntry a) { return settings.IsAppPinned(loadedAppsDevice, a.PackageName); };
+            List<DeviceAppEntry> ordered = loadedApps.FindAll(isPinned);
+            int pinnedCount = ordered.Count;
+            ordered.AddRange(loadedApps.FindAll(delegate(DeviceAppEntry a) { return !isPinned(a); }));
+
+            for (int i = 0; i < ordered.Count; i++)
             {
-                if (app.IsSystem && !includeSystem) continue;
+                DeviceAppEntry app = ordered[i];
+                bool pinned = i < pinnedCount;
+                if (app.IsSystem && !includeSystem && !pinned) continue;
                 if (!string.IsNullOrEmpty(q))
                 {
                     bool hit = (app.Name != null && app.Name.ToLowerInvariant().IndexOf(q) >= 0)
@@ -295,8 +325,6 @@ namespace YFMirror
                 if (tiles.Count >= MaxShownApps) continue;
 
                 DeviceAppEntry captured = app;
-                bool pinned = settings.IsAppPinned(captured.PackageName);
-
                 Panel row = new Panel
                 {
                     Size = new Size(Theme.Px(310), Theme.Px(46)),
@@ -305,11 +333,7 @@ namespace YFMirror
                 };
                 PillButton pinBtn = new PillButton(pinned ? "★" : "☆", pinned ? ButtonKind.Primary : ButtonKind.Secondary, delegate
                 {
-                    settings.TogglePinnedApp(captured.PackageName, captured.Name);
-                    settings.Save();
-                    RefreshPinnedAppsUi();
-                    RebuildTrayMenu();
-                    RenderAppsList();
+                    TogglePin(loadedAppsDevice, captured);
                 }, true);
                 pinBtn.Margin = new Padding(0);
 
@@ -320,21 +344,35 @@ namespace YFMirror
                 }, true);
                 openBtn.Margin = new Padding(0);
 
+                PillButton menuBtn = new PillButton("…", ButtonKind.Secondary, null, true)
+                {
+                    Margin = new Padding(0),
+                    AccessibleName = "Weitere Aktionen für " + captured.Name
+                };
+                menuBtn.Click += delegate { ShowAppMenu(menuBtn, captured); };
+                AddAppMenu(openBtn, captured);
+
                 Size pinSize = pinBtn.GetPreferredSize(Size.Empty);
+                Size menuSize = menuBtn.GetPreferredSize(Size.Empty);
+                // A long name is cut off, so that the menu button always fits behind it.
+                openBtn.AutoSize = false;
+                int openWidth = Math.Min(openBtn.GetPreferredSize(Size.Empty).Width, row.Width - pinSize.Width - menuSize.Width - Theme.Px(12));
                 pinBtn.Bounds = new Rectangle(0, Theme.Px(4), pinSize.Width, pinSize.Height);
-                openBtn.Bounds = new Rectangle(pinBtn.Right + Theme.Px(6), Theme.Px(4), Math.Max(Theme.Px(140), row.Width - pinBtn.Right - Theme.Px(8)), pinSize.Height);
+                openBtn.Bounds = new Rectangle(pinBtn.Right + Theme.Px(6), Theme.Px(4), openWidth, pinSize.Height);
+                menuBtn.Bounds = new Rectangle(openBtn.Right + Theme.Px(6), Theme.Px(4), menuSize.Width, pinSize.Height);
                 row.Controls.Add(pinBtn);
                 row.Controls.Add(openBtn);
+                row.Controls.Add(menuBtn);
                 tiles.Add(row);
             }
 
             if (loadedApps.Count > 0)
             {
-                string devLabel = string.IsNullOrEmpty(loadedAppsSerial) ? "" : " (" + FriendlyNameForSerial(loadedAppsSerial) + ")";
+                string devLabel = string.IsNullOrEmpty(loadedAppsDevice) ? "" : " (" + FriendlyNameForSerial(loadedAppsDevice) + ")";
                 string count = matches > tiles.Count ? tiles.Count + " von " + matches + " Apps (Suche grenzt ein)" : matches + " App(s) angezeigt";
                 appsStatusLabel.Text = matches == 0
                     ? "Keine passenden Apps gefunden."
-                    : count + devLabel + " – anklicken zum Starten im virtuellen Display, ☆ zum Anheften.";
+                    : count + devLabel + " – anklicken zum Starten im virtuellen Display, ☆ zum Anheften, … für eine Windows-Verknüpfung.";
                 appsStatusLabel.ForeColor = Theme.Muted;
             }
 
@@ -346,24 +384,113 @@ namespace YFMirror
             List<Control> tiles = new List<Control>();
 
             AdbDevice target = GetSelectedOrFirstReadyDevice();
-            foreach (DeviceAppEntry app in settings.PinnedApps)
+            if (target != null)
             {
-                DeviceAppEntry captured = app;
-                PillButton btn = new PillButton("★ " + captured.Name, ButtonKind.Secondary, delegate
+                foreach (DeviceAppEntry app in settings.PinnedAppsOf(target.HardwareKey))
                 {
-                    AdbDevice dev = GetSelectedOrFirstReadyDevice();
-                    if (dev != null) LaunchAppOnDevice(dev, captured);
-                }, true)
-                {
-                    Enabled = target != null
-                };
-                tiles.Add(btn);
+                    DeviceAppEntry captured = app;
+                    PillButton btn = new PillButton("★ " + captured.Name, ButtonKind.Secondary, delegate
+                    {
+                        AdbDevice dev = GetSelectedOrFirstReadyDevice();
+                        if (dev != null) LaunchAppOnDevice(dev, captured);
+                    }, true);
+                    AddAppMenu(btn, captured);
+                    tiles.Add(btn);
+                }
             }
 
-            bool hasPinned = settings.PinnedApps.Count > 0;
+            bool hasPinned = tiles.Count > 0;
             pinnedAppsLabel.Visible = hasPinned;
             pinnedAppsFlow.Visible = hasPinned;
             pinnedAppsFlow.ReplaceTiles(tiles);
+        }
+
+        private void TogglePin(string device, DeviceAppEntry app)
+        {
+            settings.TogglePinnedApp(device, app.PackageName, app.Name);
+            settings.Save();
+            RefreshPinnedAppsUi();
+            RebuildTrayMenu();
+            RenderAppsList();
+        }
+
+        private void AddAppMenu(Control control, DeviceAppEntry app)
+        {
+            control.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right) ShowAppMenu(control, app);
+            };
+        }
+
+        private void ShowAppMenu(Control control, DeviceAppEntry app)
+        {
+            AdbDevice device = GetSelectedOrFirstReadyDevice();
+            if (device == null) return;
+            appMenu.Items.Clear();
+            appMenu.Items.Add(new ToolStripMenuItem("Verknüpfung auf dem Desktop erstellen", null, delegate
+            {
+                CreateAppShortcut(device, app, Environment.SpecialFolder.DesktopDirectory, "auf dem Desktop");
+            }));
+            appMenu.Items.Add(new ToolStripMenuItem("Verknüpfung im Startmenü erstellen", null, delegate
+            {
+                CreateAppShortcut(device, app, Environment.SpecialFolder.Programs, "im Startmenü");
+            }));
+            appMenu.Items.Add(new ToolStripMenuItem(settings.IsAppPinned(device.HardwareKey, app.PackageName) ? "Nicht mehr anheften" : "Anheften", null, delegate
+            {
+                TogglePin(device.HardwareKey, app);
+            }));
+            appMenu.Show(control, new Point(0, control.Height));
+        }
+
+        private void CreateAppShortcut(AdbDevice device, DeviceAppEntry app, Environment.SpecialFolder folder, string place)
+        {
+            try
+            {
+                LaunchRequest request = new LaunchRequest(device.HardwareKey, app.PackageName, app.Name);
+                string path = AppShortcuts.Create(Environment.GetFolderPath(folder), Application.ExecutablePath, request, device.DisplayName);
+                appsStatusLabel.Text = "Verknüpfung „" + Path.GetFileNameWithoutExtension(path) + "“ " + place + " erstellt.";
+                appsStatusLabel.ForeColor = Theme.Success;
+            }
+            catch (Exception ex)
+            {
+                ShowError(appsStatusLabel, "Verknüpfung konnte nicht erstellt werden: " + ex.Message);
+            }
+        }
+
+        // Starts the app of a shortcut, or waits a moment for its device.
+        private void RequestAppLaunch(LaunchRequest request)
+        {
+            pendingLaunch = request;
+            pendingLaunchEnd = DateTime.UtcNow.AddSeconds(LaunchWaitSeconds);
+            TryPendingLaunch();
+        }
+
+        // Called after every poll
+        private void TryPendingLaunch()
+        {
+            if (pendingLaunch == null) return;
+            LaunchRequest request = pendingLaunch;
+            AdbDevice target = LaunchTarget(lastDevices, request.Device);
+            if (target != null)
+            {
+                pendingLaunch = null;
+                LaunchAppOnDevice(target, new DeviceAppEntry { PackageName = request.Package, Name = request.Name });
+            }
+            else if (DateTime.UtcNow >= pendingLaunchEnd)
+            {
+                pendingLaunch = null;
+                ShowError(appsStatusLabel, request.Name + " wurde nicht gestartet: Das Gerät (" + request.Device + ") ist nicht verbunden.");
+            }
+        }
+
+        // The connection to use for a device: USB is faster than Wi-Fi. null if it is not ready.
+        public static AdbDevice LaunchTarget(List<AdbDevice> devices, string hardwareKey)
+        {
+            List<AdbDevice> matches = devices.FindAll(delegate(AdbDevice d)
+            {
+                return d.IsReady && string.Equals(d.HardwareKey, hardwareKey, StringComparison.OrdinalIgnoreCase);
+            });
+            return matches.Find(delegate(AdbDevice d) { return !d.IsWireless; }) ?? (matches.Count > 0 ? matches[0] : null);
         }
 
         private void LaunchAppOnDevice(AdbDevice device, DeviceAppEntry app)
@@ -376,8 +503,7 @@ namespace YFMirror
             }
             catch (Exception ex)
             {
-                appsStatusLabel.Text = "App konnte nicht gestartet werden: " + ex.Message;
-                appsStatusLabel.ForeColor = Theme.Danger;
+                ShowError(appsStatusLabel, "App konnte nicht gestartet werden: " + ex.Message);
             }
         }
     }

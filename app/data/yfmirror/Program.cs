@@ -61,6 +61,17 @@ namespace YFMirror
                 }
             }
 
+            LaunchRequest launch;
+            try
+            {
+                launch = LaunchRequest.FromArgs(args ?? new string[0]);
+            }
+            catch (ArgumentException ex)
+            {
+                MessageBox.Show(ex.Message, "YFMirror", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+
             // Only one YFMirror per user session: a second start brings the
             // running instance back from the tray and exits.
             bool ownsInstance;
@@ -75,6 +86,21 @@ namespace YFMirror
                 catch (AbandonedMutexException)
                 {
                     ownsInstance = true;
+                }
+            }
+            if (!ownsInstance && launch != null)
+            {
+                // Started by a shortcut: the running instance starts the app
+                AllowSetForegroundWindow(-1);
+                try
+                {
+                    launch.SendToRunningInstance();
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("„" + launch.Name + "“ konnte nicht gestartet werden: Das laufende YFMirror antwortet nicht. (" + ex.Message + ")", "YFMirror", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
                 }
             }
             if (!ownsInstance)
@@ -100,8 +126,17 @@ namespace YFMirror
             Theme.EnableDpiAwareness();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            MainForm form = new MainForm(forceMinimized);
+            // With a shortcut only the window of the app appears, YFMirror itself stays in the tray.
+            MainForm form = new MainForm(forceMinimized || launch != null);
             ListenForShowRequests(form);
+            form.Shown += delegate
+            {
+                if (launch != null) form.RequestAppLaunch(launch);
+                LaunchRequest.Listen(delegate(LaunchRequest request)
+                {
+                    form.SafeUiInvoke(delegate { form.RequestAppLaunch(request); });
+                });
+            };
             Application.Run(form);
             GC.KeepAlive(instanceMutex);
             return 0;

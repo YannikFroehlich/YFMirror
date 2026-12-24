@@ -224,6 +224,7 @@ namespace YFMirror
                 {
                     pollingDevices = false;
                     ApplyDeviceList(devices, adbError);
+                    TryPendingLaunch();
                 });
             });
         }
@@ -347,7 +348,6 @@ namespace YFMirror
                 shownDevicesKey = newKey;
                 RefreshProfileSelector();
                 RefreshAppsDeviceSelector();
-                RefreshPinnedAppsUi();
                 RefreshStayAwakeHint();
                 RebuildTrayMenu();
             }
@@ -608,8 +608,12 @@ namespace YFMirror
             }
 
             string message = session.Label + ": " + MirrorSession.DescribeFailure(exitCode, session.GetErrorLines());
-            Label target = session.Kind == SessionKind.App ? appsStatusLabel
-                : session.Kind == SessionKind.Camera ? cameraErrorLabel : actionErrorLabel;
+            ShowError(session.Kind == SessionKind.App ? appsStatusLabel
+                : session.Kind == SessionKind.Camera ? cameraErrorLabel : actionErrorLabel, message);
+        }
+
+        private void ShowError(Label target, string message)
+        {
             target.Text = message;
             target.ForeColor = Theme.Danger;
             target.Visible = true;

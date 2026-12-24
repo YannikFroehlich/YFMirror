@@ -287,7 +287,7 @@ namespace YFMirror
 
         private static StringBuilder StartArgs(AdbDevice device, string title)
         {
-            return new StringBuilder("-s \"").Append(device.Serial).Append("\" --window-title=\"").Append(title.Replace("\"", "")).Append("\"");
+            return new StringBuilder("-s \"").Append(device.Serial).Append("\" --window-title=\"").Append(title.Replace("\"", "").TrimEnd('\\')).Append("\"");
         }
 
         private void AppendWindowArgs(StringBuilder sb)

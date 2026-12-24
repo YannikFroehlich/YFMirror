@@ -31,7 +31,8 @@ Interface (Windows):
    dropout; a device disconnected by hand stays disconnected
  - settings for display, quality, audio and comfort, for all devices or per
    device (the same profile applies via USB and via Wi-Fi)
- - start single Android apps in their own window, pin favorites
+ - start single Android apps in their own window, pin favorites per device (also
+   in the tray menu), create Windows shortcuts for them (desktop or start menu)
  - camera mirroring (Android 12+)
  - record while mirroring (MKV or MP4) and take screenshots with one click
  - system tray, automatic mirroring when a USB or Wi-Fi device is connected

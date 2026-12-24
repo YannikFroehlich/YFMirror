@@ -105,6 +105,31 @@ namespace YFMirror
             return e.Effect;
         }
 
+        // Creates a shortcut with special characters and starts it: it must pass on exactly the same values.
+        private static void TestShortcut()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "YFMirror-lnk-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                string script = Path.Combine(folder, "args.cmd");
+                File.WriteAllText(script, "@echo %*>\"%~dp0args.txt\"");
+                LaunchRequest request = new LaunchRequest("S1", "com.a", "A/B 日本");
+                string path = AppShortcuts.Create(folder, script, request, "Tab: 7");
+                if (Path.GetFileName(path) != "A_B 日本 (Tab_ 7).lnk") throw new Exception("Wrong shortcut name: " + path);
+                using (Process p = Process.Start(new ProcessStartInfo(path) { WindowStyle = ProcessWindowStyle.Hidden }))
+                {
+                    if (p == null || !p.WaitForExit(10000)) throw new Exception("Shortcut did not start");
+                }
+                string args = File.ReadAllText(Path.Combine(folder, "args.txt"));
+                if (!args.StartsWith("--launch-app \"S1\" \"com.a\" \"A/B ", StringComparison.Ordinal)) throw new Exception("Wrong shortcut arguments: " + args);
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
         private static int RunSelfTest()
         {
             try
@@ -164,6 +189,8 @@ namespace YFMirror
                     || MirrorSession.DescribeFailure(2, new string[0]).IndexOf("getrennt", StringComparison.Ordinal) < 0
                     || MirrorSession.DescribeFailure(1, new string[0]).IndexOf("Code 1", StringComparison.Ordinal) < 0)
                     throw new Exception("DescribeFailure failed");
+
+                TestShortcut();
 
                 // 11. Tools that hang or fill stderr, and the update script with a locked file and special characters
                 TestRunCapture();
