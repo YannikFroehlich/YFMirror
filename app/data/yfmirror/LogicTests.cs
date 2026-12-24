@@ -175,6 +175,44 @@ namespace YFMirror
             RunChecksumTests();
             RunWifiTests();
             RunCaptureTests();
+            RunTransferTests();
+        }
+
+        private static void RunTransferTests()
+        {
+            // 23. Device information for the tile
+            DeviceInfo info = AdbHelpers.ParseDeviceInfo(
+                "android: 14\r\nPhysical size: 1440x3120\r\nOverride size: 1080x2340\r\n" +
+                "Current Battery Service state:\r\n  AC powered: false\r\n  USB powered: true\r\n  status: 2\r\n  present: true\r\n" +
+                "  level: 85\r\n  scale: 100\r\n  voltage: 4100\r\n  level: 3\r\n");
+            if (info.Summary != "Akku 85 % (lädt) · Android 14 · 1080 × 2340") throw new Exception("ParseDeviceInfo failed: " + info.Summary);
+            info = AdbHelpers.ParseDeviceInfo("android: 8.1.0\nPhysical size: 1920x1080\n  status: 3\n  level: 40\n  scale: 50\n");
+            if (info.Summary != "Akku 80 % · Android 8.1.0 · 1920 × 1080") throw new Exception("Battery scale failed: " + info.Summary);
+            if (AdbHelpers.ParseDeviceInfo("android: 12\n  present: false\n  level: 0\n").Summary != "Android 12"
+                || AdbHelpers.ParseDeviceInfo("error: device offline").Summary != "" || AdbHelpers.ParseDeviceInfo(null).Summary != "")
+                throw new Exception("ParseDeviceInfo must leave out missing values");
+
+            // 24. Dropped files: existing files on the device are kept, readable reasons, progress
+            HashSet<string> names = Transfers.ParseNames("000041f8 00000d34 6592a1b0 .\n000081b0 0000000c 6592a1b0 Foto 1.JPG\r\n000081b0 0000000c 6592a1b0 foto 1 (1).jpg\n");
+            if (names.Count != 3 || Transfers.FreeName("Foto 1.jpg", names) != "Foto 1 (2).jpg" || Transfers.FreeName("neu", names) != "neu")
+                throw new Exception("FreeName failed");
+            if (Transfers.DescribeInstallFailure("Performing Streamed Install\nadb: failed to install a.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE: x]").IndexOf("neuere Version", StringComparison.Ordinal) < 0
+                || Transfers.DescribeInstallFailure("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]").IndexOf("nicht signiert", StringComparison.Ordinal) < 0
+                || Transfers.DescribeInstallFailure("\nadb: device 'x' not found\n") != "adb: device 'x' not found"
+                || Transfers.DescribePushFailure("") != "ADB hat keinen Grund genannt.")
+                throw new Exception("Transfer failure texts failed");
+            if (Transfers.Percent(50, 200) != 25 || Transfers.Percent(300, 200) != 99 || Transfers.Percent(5, 0) != 0)
+                throw new Exception("Percent failed");
+            bool rejected = false;
+            try
+            {
+                Transfers.Send("adb", ".", "S1", "D:" + Path.DirectorySeparatorChar, delegate { });
+            }
+            catch (Exception ex)
+            {
+                rejected = ex.Message.IndexOf("Dateien und Ordner", StringComparison.Ordinal) >= 0;
+            }
+            if (!rejected) throw new Exception("A drive must be rejected");
         }
 
         private static void RunWifiTests()

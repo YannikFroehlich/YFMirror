@@ -597,6 +597,10 @@ namespace YFMirror
         private readonly PillButton screenshotButton;
         private readonly PillButton recordButton;
         private readonly bool hasCaptureRow;
+        private readonly AccentProgressBar transferBar;
+        private string infoText = "";
+        private string transferText;
+        private bool dropTarget;
         private readonly Font titleFont = new Font("Segoe UI Semibold", 10.5f);
         private readonly Font glyphFont = new Font("Segoe MDL2 Assets", 14f);
         private readonly Font badgeFont = new Font("Segoe UI Semibold", 8f);
@@ -605,7 +609,8 @@ namespace YFMirror
         // onStop != null: Das Geraet wird gerade gespiegelt; "Beenden" steht dann anstelle der WLAN-Taste.
         // mirroring: Davon ist eine normale Spiegelung, die sich nach vorne holen laesst.
         // onRecord startet eine Spiegelung mit Aufnahme, deshalb nur, solange keine laeuft.
-        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction, Action onStop, bool mirroring, Action onScreenshot, Action onRecord, bool recording)
+        // onDropFiles gets the paths of files dragged onto the tile.
+        public DeviceTile(AdbDevice device, bool hasCustomProfile, Action onStart, Action onConfigureProfile, Action onWifiAction, Action onStop, bool mirroring, Action onScreenshot, Action onRecord, bool recording, Action<string[]> onDropFiles)
         {
             this.hasCustomProfile = hasCustomProfile;
             subtitle = device.Serial + " · " + device.ConnectionLabel;
@@ -698,10 +703,26 @@ namespace YFMirror
             };
             Controls.Add(screenshotButton);
             Controls.Add(recordButton);
+            transferBar = new AccentProgressBar { Visible = false, Margin = new Padding(0), Anchor = AnchorStyles.None };
+            Controls.Add(transferBar);
             ResumeLayout(true);
 
             if (device.IsReady)
             {
+                AllowDrop = true;
+                DragEnter += delegate(object sender, DragEventArgs e)
+                {
+                    bool usable = transferText == null && e.Data.GetDataPresent(DataFormats.FileDrop) && (e.AllowedEffect & DragDropEffects.Copy) != 0;
+                    e.Effect = usable ? DragDropEffects.Copy : DragDropEffects.None;
+                    SetDropTarget(usable);
+                };
+                DragLeave += delegate { SetDropTarget(false); };
+                DragDrop += delegate(object sender, DragEventArgs e)
+                {
+                    SetDropTarget(false);
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0) onDropFiles(files);
+                };
                 Cursor = Cursors.Hand;
                 Click += delegate { onStart(); };
             }
@@ -709,7 +730,29 @@ namespace YFMirror
 
         public override Size GetPreferredSize(Size proposedSize)
         {
-            return new Size(Theme.Px(360), Theme.Px(150));
+            return new Size(Theme.Px(360), Theme.Px(168));
+        }
+
+        // Battery, Android version and resolution, shown below the serial number.
+        public void SetInfo(string text)
+        {
+            infoText = text;
+            Invalidate();
+        }
+
+        // Shows a running transfer instead of the serial number and the device information; null ends it.
+        public void SetTransfer(string text, int percent)
+        {
+            transferText = text;
+            transferBar.Visible = text != null;
+            transferBar.Percent = percent;
+            Invalidate();
+        }
+
+        private void SetDropTarget(bool value)
+        {
+            dropTarget = value;
+            Invalidate();
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -736,7 +779,7 @@ namespace YFMirror
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
-            if (actionButton == null || profileButton == null || wifiActionButton == null || recordButton == null)
+            if (actionButton == null || profileButton == null || wifiActionButton == null || recordButton == null || transferBar == null)
             {
                 return;
             }
@@ -774,6 +817,9 @@ namespace YFMirror
                 y,
                 wifiSize.Width,
                 wifiSize.Height);
+
+            int barLeft = inset + Theme.Px(54);
+            transferBar.Bounds = new Rectangle(barLeft, inset + Theme.Px(49), Width - inset - barLeft, Theme.Px(6));
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -784,7 +830,7 @@ namespace YFMirror
 
             using (GraphicsPath path = Theme.RoundedRectangle(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Theme.PxF(14f)))
             using (SolidBrush fill = new SolidBrush(Theme.Raised))
-            using (Pen border = new Pen(hovered ? Color.FromArgb(140, Theme.Accent) : Theme.Line))
+            using (Pen border = new Pen(dropTarget ? Theme.Accent : hovered ? Color.FromArgb(140, Theme.Accent) : Theme.Line, dropTarget ? 2f : 1f))
             {
                 g.FillPath(fill, path);
                 g.DrawPath(border, path);
@@ -824,7 +870,9 @@ namespace YFMirror
             int textWidth = Math.Max(0, textRight - textLeft);
             const TextFormatFlags flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
             TextRenderer.DrawText(g, Text, titleFont, new Rectangle(textLeft, inset, textWidth, Theme.Px(22)), Theme.Text, flags);
-            TextRenderer.DrawText(g, subtitle, Font, new Rectangle(textLeft, inset + Theme.Px(22), Width - inset - textLeft, Theme.Px(20)), Theme.Muted, flags);
+            int lineWidth = Width - inset - textLeft;
+            TextRenderer.DrawText(g, transferText ?? subtitle, Font, new Rectangle(textLeft, inset + Theme.Px(22), lineWidth, Theme.Px(20)), transferText != null ? Theme.Text : Theme.Muted, flags);
+            if (transferText == null) TextRenderer.DrawText(g, infoText, Font, new Rectangle(textLeft, inset + Theme.Px(42), lineWidth, Theme.Px(20)), Theme.Muted, flags);
 
             int dot = Theme.Px(8);
             int statusTop = actionButton.Top;
