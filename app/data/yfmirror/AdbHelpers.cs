@@ -30,6 +30,8 @@ namespace YFMirror
         public string PackageName;
         public string Name;
         public bool IsSystem;
+        // Only for pinned apps: AdbDevice.HardwareKey; empty for all devices (pinned with an older version).
+        public string Device = "";
     }
 
     internal sealed class MdnsEntry
@@ -89,6 +91,16 @@ namespace YFMirror
         private static readonly Regex MdnsLineRegex = new Regex(@"^(\S+)\s+(_adb-tls-(?:connect|pairing)\._tcp\.?)\s+(\S+:\d+)\s*$");
         private static readonly Regex PkgRegex = new Regex(@"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$");
         private static readonly Regex PairGuidRegex = new Regex(@"\[guid=([^\]\s]+)\]");
+
+        public static bool IsSerial(string value)
+        {
+            return value != null && SerialRegex.IsMatch(value);
+        }
+
+        public static bool IsPackageName(string value)
+        {
+            return value != null && PkgRegex.IsMatch(value);
+        }
 
         // Runs a command line tool and returns stdout, or stderr if stdout is empty.
         // Throws TimeoutException (and ends the tool) if it does not finish in time.

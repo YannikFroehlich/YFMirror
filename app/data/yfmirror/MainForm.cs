@@ -47,6 +47,8 @@ namespace YFMirror
         // Tray
         private readonly NotifyIcon trayIcon;
         private readonly ContextMenuStrip trayMenu;
+        // Menu of a single app on the apps page, filled when it opens
+        private readonly ContextMenuStrip appMenu;
 
         private readonly System.Windows.Forms.Timer pollTimer;
         private readonly System.Windows.Forms.Timer autoUpdateTimer;
@@ -83,14 +85,8 @@ namespace YFMirror
             Theme.Apply(this);
 
             // --- System-Tray ---
-            trayMenu = new ContextMenuStrip
-            {
-                Renderer = new DarkMenuRenderer(),
-                ShowImageMargin = true,
-                Font = new Font("Segoe UI", 9.5f),
-                BackColor = Theme.Card,
-                ForeColor = Theme.Text
-            };
+            trayMenu = CreateMenu(true);
+            appMenu = CreateMenu(false);
             trayIcon = new NotifyIcon
             {
                 Icon = appIcon ?? SystemIcons.Application,
@@ -128,7 +124,6 @@ namespace YFMirror
             RefreshRecentWifiUi();
             RefreshAppsDeviceSelector();
             RefreshCameraUi();
-            RefreshPinnedAppsUi();
             RebuildTrayMenu();
             ShowPage(DevicesPageId);
             ActiveControl = devicesNavButton;
@@ -149,6 +144,18 @@ namespace YFMirror
                 {
                     Hide();
                 }
+            };
+        }
+
+        private static ContextMenuStrip CreateMenu(bool imageMargin)
+        {
+            return new ContextMenuStrip
+            {
+                Renderer = new DarkMenuRenderer(),
+                ShowImageMargin = imageMargin,
+                Font = new Font("Segoe UI", 9.5f),
+                BackColor = Theme.Card,
+                ForeColor = Theme.Text
             };
         }
 
@@ -292,6 +299,7 @@ namespace YFMirror
                     trayIcon.Dispose();
                 }
                 if (trayMenu != null) trayMenu.Dispose();
+                if (appMenu != null) appMenu.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -330,6 +338,18 @@ namespace YFMirror
                 AdbDevice captured = device;
                 string label = captured.DisplayName + " (" + captured.ConnectionLabel + ")";
                 trayMenu.Items.Add(new ToolStripMenuItem(label, null, delegate { StartMirror(captured); }));
+
+                List<DeviceAppEntry> pinned = settings.PinnedAppsOf(captured.HardwareKey);
+                if (pinned.Count == 0) continue;
+                ToolStripMenuItem appsItem = new ToolStripMenuItem("Apps starten – " + label);
+                foreach (DeviceAppEntry app in pinned)
+                {
+                    DeviceAppEntry capturedApp = app;
+                    ToolStripMenuItem appItem = new ToolStripMenuItem(null, null, delegate { LaunchAppOnDevice(captured, capturedApp); });
+                    appItem.Text = capturedApp.Name.Replace("&", "&&");
+                    appsItem.DropDownItems.Add(appItem);
+                }
+                trayMenu.Items.Add(appsItem);
             }
             foreach (MirrorSession session in sessions)
             {
@@ -343,24 +363,6 @@ namespace YFMirror
             {
                 ToolStripMenuItem noneItem = new ToolStripMenuItem("Kein Gerät bereit") { Enabled = false };
                 trayMenu.Items.Add(noneItem);
-            }
-            else if (settings.PinnedApps.Count > 0)
-            {
-                AdbDevice targetDev = GetSelectedOrFirstReadyDevice();
-                if (targetDev != null)
-                {
-                    ToolStripMenuItem appsRoot = new ToolStripMenuItem("Apps starten (" + targetDev.DisplayName + ")");
-                    foreach (DeviceAppEntry app in settings.PinnedApps)
-                    {
-                        DeviceAppEntry capturedApp = app;
-                        AdbDevice capturedDev = targetDev;
-                        appsRoot.DropDownItems.Add(new ToolStripMenuItem(capturedApp.Name, null, delegate
-                        {
-                            LaunchAppOnDevice(capturedDev, capturedApp);
-                        }));
-                    }
-                    trayMenu.Items.Add(appsRoot);
-                }
             }
 
             trayMenu.Items.Add(new ToolStripSeparator());

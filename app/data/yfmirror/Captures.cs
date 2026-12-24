@@ -14,13 +14,18 @@ namespace YFMirror
 
         public static string NewFile(string folder, string deviceName, string extension, DateTime now)
         {
+            Directory.CreateDirectory(folder);
+            return Path.Combine(folder, SafeFileName(deviceName) + " " + now.ToString("yyyy-MM-dd HH-mm-ss") + extension);
+        }
+
+        public static string SafeFileName(string text)
+        {
             StringBuilder name = new StringBuilder();
-            foreach (char c in deviceName)
+            foreach (char c in text)
             {
                 name.Append(c < ' ' || "\\/:*?\"<>|".IndexOf(c) >= 0 ? '_' : c);
             }
-            Directory.CreateDirectory(folder);
-            return Path.Combine(folder, name.ToString().Trim() + " " + now.ToString("yyyy-MM-dd HH-mm-ss") + extension);
+            return name.ToString().Trim();
         }
 
         // Takes a screenshot of the device and returns the PNG file.

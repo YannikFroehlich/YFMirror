@@ -188,6 +188,14 @@ namespace YFMirror
                         s.PinnedApps.Add(new DeviceAppEntry { PackageName = pkg, Name = name });
                     }
                 }
+                else if (section == "apps" && key == "pinned_on")
+                {
+                    string[] parts = rawVal.Split(new char[] { '|' }, 3);
+                    if (parts.Length == 3 && parts[0].Length > 0 && parts[1].Length > 0)
+                    {
+                        s.PinnedApps.Add(new DeviceAppEntry { Device = parts[0], PackageName = parts[1], Name = parts[2] });
+                    }
+                }
                 else if (currentProfile != null)
                 {
                     if (section == "device" && key == "device_name" && !string.IsNullOrEmpty(currentDeviceSerial))
@@ -240,7 +248,7 @@ namespace YFMirror
                 sb.AppendLine("[apps]");
                 foreach (DeviceAppEntry app in PinnedApps)
                 {
-                    sb.AppendLine("pinned=" + app.PackageName + "|" + (app.Name ?? app.PackageName));
+                    sb.AppendLine((app.Device.Length == 0 ? "pinned=" : "pinned_on=" + app.Device + "|") + app.PackageName + "|" + (app.Name ?? app.PackageName));
                 }
             }
 
@@ -359,27 +367,28 @@ namespace YFMirror
             return false;
         }
 
-        public bool IsAppPinned(string packageName)
+        // The pinned apps of a device (AdbDevice.HardwareKey)
+        public List<DeviceAppEntry> PinnedAppsOf(string device)
         {
-            foreach (DeviceAppEntry a in PinnedApps)
+            return PinnedApps.FindAll(delegate(DeviceAppEntry a)
             {
-                if (string.Equals(a.PackageName, packageName, StringComparison.OrdinalIgnoreCase)) return true;
-            }
-            return false;
+                return a.Device.Length == 0 || string.Equals(a.Device, device, StringComparison.OrdinalIgnoreCase);
+            });
         }
 
-        public void TogglePinnedApp(string packageName, string name)
+        public bool IsAppPinned(string device, string packageName)
         {
-            for (int i = PinnedApps.Count - 1; i >= 0; i--)
-            {
-                if (string.Equals(PinnedApps[i].PackageName, packageName, StringComparison.OrdinalIgnoreCase))
-                {
-                    PinnedApps.RemoveAt(i);
-                    return;
-                }
-            }
+            return PinnedAppsOf(device).Exists(delegate(DeviceAppEntry a) { return a.PackageName == packageName; });
+        }
+
+        public void TogglePinnedApp(string device, string packageName, string name)
+        {
+            List<DeviceAppEntry> pinned = PinnedAppsOf(device).FindAll(delegate(DeviceAppEntry a) { return a.PackageName == packageName; });
+            foreach (DeviceAppEntry a in pinned) PinnedApps.Remove(a);
+            if (pinned.Count > 0) return;
             PinnedApps.Add(new DeviceAppEntry
             {
+                Device = device,
                 PackageName = packageName,
                 Name = string.IsNullOrEmpty(name) ? packageName : name
             });

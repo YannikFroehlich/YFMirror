@@ -110,9 +110,9 @@ namespace YFMirror
                 throw new Exception("BuildCameraArgs failed: " + camArgs);
 
             s.AddRecentWifi("192.168.178.42:5555", "Galaxy Tab S7");
-            s.TogglePinnedApp("com.whatsapp", "WhatsApp");
+            s.TogglePinnedApp("R5CR12345", "com.whatsapp", "WhatsApp");
             AppSettings loaded2 = AppSettings.ParseIni(s.SerializeIni());
-            if (loaded2.RecentWifi.Count != 1 || !loaded2.IsAppPinned("com.whatsapp"))
+            if (loaded2.RecentWifi.Count != 1 || !loaded2.IsAppPinned("R5CR12345", "com.whatsapp"))
                 throw new Exception("Wifi/Apps INI roundtrip failed");
 
             // 8. In-app updater asset parsing & SHA-256 verification
@@ -176,6 +176,55 @@ namespace YFMirror
             RunWifiTests();
             RunCaptureTests();
             RunTransferTests();
+            RunAppTests();
+        }
+
+        private static void RunAppTests()
+        {
+            // 25. Pinned apps per device; those of older versions apply to all devices until they are unpinned
+            AppSettings s = AppSettings.ParseIni("[apps]\r\npinned=com.old|Alt\r\npinned_on=broken\r\n");
+            s.TogglePinnedApp("S1", "com.a", "A|B");
+            s = AppSettings.ParseIni(s.SerializeIni());
+            if (!s.IsAppPinned("s1", "com.a") || s.IsAppPinned("S2", "com.a") || !s.IsAppPinned("S2", "com.old") || s.PinnedAppsOf("S1")[1].Name != "A|B")
+                throw new Exception("Pinned apps per device failed");
+            s.TogglePinnedApp("S1", "com.a", "A");
+            s.TogglePinnedApp("S1", "com.old", "Alt");
+            if (s.PinnedApps.Count != 0) throw new Exception("Unpinning failed");
+
+            // 26. Arguments of a shortcut
+            LaunchRequest request = LaunchRequest.FromArgs(new string[] { "--launch-app", "S1", "com.a", "Größe \"1\"\r\n --x \\" });
+            if (request.ToArgs() != "--launch-app \"S1\" \"com.a\" \"Größe 1   --x\"") throw new Exception("LaunchRequest failed: " + request.ToArgs());
+            if (LaunchRequest.FromArgs(new string[] { "--minimized" }) != null || new LaunchRequest("S1", "com.a", null).Name != "com.a")
+                throw new Exception("LaunchRequest defaults failed");
+            string[][] invalid =
+            {
+                new string[] { "--launch-app" },
+                new string[] { "--launch-app", "S1", "com.a\" --record=x", "A" },
+                new string[] { "--launch-app", "S1 -x", "com.a", "A" },
+                new string[] { "--launch-app", "S1", "?a", "A" }
+            };
+            foreach (string[] args in invalid)
+            {
+                bool rejected = false;
+                try
+                {
+                    LaunchRequest.FromArgs(args);
+                }
+                catch (ArgumentException)
+                {
+                    rejected = true;
+                }
+                if (!rejected) throw new Exception("LaunchRequest accepted: " + string.Join(" ", args));
+            }
+            Expect(new MirrorProfile().BuildAppLaunchArgs(new AdbDevice { Serial = "S1" }, "com.a", "A\\", false), "--window-title=\"YFMirror - A\" ");
+
+            // 27. The device of a shortcut: any connection, preferably USB
+            List<AdbDevice> devices = AdbHelpers.ParseDeviceList("192.168.1.5:5555 device model:A\nS2 unauthorized\n");
+            devices[0].HardwareSerial = "S1";
+            if (MainForm.LaunchTarget(devices, "S1") != devices[0] || MainForm.LaunchTarget(devices, "S2") != null)
+                throw new Exception("LaunchTarget failed");
+            devices.AddRange(AdbHelpers.ParseDeviceList("S1 device model:A\n"));
+            if (MainForm.LaunchTarget(devices, "S1") != devices[2]) throw new Exception("LaunchTarget must prefer USB");
         }
 
         private static void RunTransferTests()
