@@ -482,6 +482,16 @@ namespace YFMirror
             ShowRecordingResult(session);
             if (exitCode == 0 || session.StopRequested) return;
 
+            // 2 = connection lost. If the device is already back, the next poll must see it as new: it was not
+            // mirrored again as long as this window was still open.
+            if (exitCode == 2)
+            {
+                foreach (AdbDevice d in lastDevices)
+                {
+                    if (d.Serial == session.Serial) knownReadyHardware.Remove(d.HardwareKey);
+                }
+            }
+
             string message = session.Label + ": " + MirrorSession.DescribeFailure(exitCode, session.GetErrorLines());
             Label target = session.Kind == SessionKind.App ? appsStatusLabel
                 : session.Kind == SessionKind.Camera ? cameraErrorLabel : actionErrorLabel;
