@@ -63,12 +63,19 @@ namespace YFMirror
         private ToggleSwitch alwaysOnTopSwitch;
         private ToggleSwitch borderlessSwitch;
         private ToggleSwitch uhidKeyboardSwitch;
+        private ToggleSwitch uhidMouseSwitch;
+        private ToggleSwitch uhidGamepadSwitch;
+        private ToggleSwitch powerOffOnCloseSwitch;
+        private ToggleSwitch clipboardSyncSwitch;
+        private Label stayAwakeHintLabel;
 
         // Settings page - System-Tray & Automatik
         private ToggleSwitch minimizeToTraySwitch;
         private ToggleSwitch startMinimizedSwitch;
         private ToggleSwitch autoStartWindowsSwitch;
         private ToggleSwitch autoMirrorUsbSwitch;
+        private ToggleSwitch autoConnectWifiSwitch;
+        private ToggleSwitch autoMirrorWifiSwitch;
         private bool updatingSettingsUi;
 
         private Panel BuildSettingsPage()
@@ -133,8 +140,16 @@ namespace YFMirror
 
             stayAwakeSwitch = new ToggleSwitch(
                 "Gerät wach halten",
-                "Verhindert automatisches Sperren während das Gerät per USB verbunden ist (--stay-awake).");
+                "Verhindert automatisches Sperren, solange das Gerät geladen wird, z. B. über das USB-Kabel (--stay-awake).");
             stayAwakeSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.StayAwake = stayAwakeSwitch.Checked; }); };
+            stayAwakeHintLabel = Theme.Hint("Über WLAN wirkt „Gerät wach halten“ nur, während das Gerät geladen wird. Ohne Ladekabel sperrt es sich wie gewohnt.", 660);
+            stayAwakeHintLabel.ForeColor = Theme.Warning;
+            stayAwakeHintLabel.Visible = false;
+
+            powerOffOnCloseSwitch = new ToggleSwitch(
+                "Handy-Display beim Beenden ausschalten",
+                "Schaltet den Bildschirm aus, sobald die Spiegelung endet. So bleibt das Gerät nicht entsperrt liegen (--power-off-on-close).");
+            powerOffOnCloseSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.PowerOffOnClose = powerOffOnCloseSwitch.Checked; }); };
 
             alwaysOnTopSwitch = new ToggleSwitch(
                 "Fenster immer im Vordergrund",
@@ -150,6 +165,21 @@ namespace YFMirror
                 "Physische Tastatur (UHID)",
                 "Simuliert eine echte USB-Tastatur für korrektes deutsches Tastaturlayout und Umlaute (--keyboard=uhid).");
             uhidKeyboardSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.UhidKeyboard = uhidKeyboardSwitch.Checked; }); };
+
+            uhidMouseSwitch = new ToggleSwitch(
+                "Physische Maus (UHID)",
+                "Simuliert eine echte Maus mit eigenem Zeiger auf dem Gerät. Der PC-Mauszeiger wird im Fenster gefangen; die linke Alt-Taste gibt ihn frei (--mouse=uhid).");
+            uhidMouseSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.UhidMouse = uhidMouseSwitch.Checked; }); };
+
+            uhidGamepadSwitch = new ToggleSwitch(
+                "Gamepad durchreichen (UHID)",
+                "Am PC angeschlossene Controller steuern direkt das Android-Gerät (--gamepad=uhid).");
+            uhidGamepadSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.UhidGamepad = uhidGamepadSwitch.Checked; }); };
+
+            clipboardSyncSwitch = new ToggleSwitch(
+                "Zwischenablage abgleichen",
+                "Kopierter Text steht automatisch auf PC und Gerät bereit. Ausschalten, wenn sensible Inhalte nicht übertragen werden sollen.");
+            clipboardSyncSwitch.CheckedChanged += delegate { EditProfile(delegate(MirrorProfile p) { p.ClipboardSync = clipboardSyncSwitch.Checked; }); };
 
             // Card 5: System-Tray & Automatik
             minimizeToTraySwitch = new ToggleSwitch(
@@ -198,6 +228,27 @@ namespace YFMirror
                 RefreshSettingsUi();
             };
 
+            autoConnectWifiSwitch = new ToggleSwitch(
+                "WLAN-Geräte automatisch verbinden",
+                "Verbindet zuletzt genutzte Geräte beim Start und nach einem Abbruch wieder. Von Hand getrennte Geräte bleiben getrennt.");
+            autoConnectWifiSwitch.CheckedChanged += delegate
+            {
+                if (updatingSettingsUi) return;
+                settings.AutoConnectWifi = autoConnectWifiSwitch.Checked;
+                settings.Save();
+            };
+
+            autoMirrorWifiSwitch = new ToggleSwitch(
+                "WLAN-Geräte automatisch spiegeln",
+                "Startet die Spiegelung mit dem passenden Profil, sobald ein Gerät per WLAN neu verbunden ist.");
+            autoMirrorWifiSwitch.CheckedChanged += delegate
+            {
+                if (updatingSettingsUi) return;
+                settings.AutoMirrorWifi = autoMirrorWifiSwitch.Checked;
+                settings.Save();
+                RefreshSettingsUi();
+            };
+
             return CreatePage(
                 "Einstellungen",
                 "Geräte-Profile, Videoqualität, Audio, Komfort-Optionen und System-Tray-Verhalten.",
@@ -229,16 +280,24 @@ namespace YFMirror
                     Theme.Row(audioOutputButton, audioDupButton, audioMicButton, audioOffButton),
                     audioDescriptionLabel,
                     turnScreenOffSwitch,
+                    powerOffOnCloseSwitch,
                     stayAwakeSwitch,
+                    stayAwakeHintLabel,
                     alwaysOnTopSwitch,
                     borderlessSwitch,
-                    uhidKeyboardSwitch),
+                    uhidKeyboardSwitch,
+                    uhidMouseSwitch,
+                    uhidGamepadSwitch,
+                    clipboardSyncSwitch),
+                BuildCaptureSettingsCard(),
                 new Card(
                     "System-Tray & Automatik",
                     minimizeToTraySwitch,
                     startMinimizedSwitch,
                     autoStartWindowsSwitch,
-                    autoMirrorUsbSwitch),
+                    autoMirrorUsbSwitch,
+                    autoConnectWifiSwitch,
+                    autoMirrorWifiSwitch),
                 new Card(
                     "Tastenkürzel im Spiegelungsfenster",
                     Theme.Hint(
@@ -374,6 +433,27 @@ namespace YFMirror
             ReplaceTiles(lastDevices);
         }
 
+        // Shown if the profile being edited applies to a device that is connected over Wi-Fi only.
+        private void RefreshStayAwakeHint()
+        {
+            bool visible = false;
+            if (GetEditingProfileForRead().StayAwake)
+            {
+                foreach (AdbDevice d in lastDevices)
+                {
+                    string serial = settings.ProfileSerial(d);
+                    bool applies = selectedProfileSerial == null
+                        ? !settings.HasDeviceProfile(serial)
+                        : string.Equals(serial, selectedProfileSerial, StringComparison.OrdinalIgnoreCase);
+                    if (d.IsWireless && applies && !lastDevices.Exists(delegate(AdbDevice other) { return !other.IsWireless && other.Serial == d.HardwareKey; }))
+                    {
+                        visible = true;
+                    }
+                }
+            }
+            stayAwakeHintLabel.Visible = visible;
+        }
+
         private void RefreshSettingsUi()
         {
             updatingSettingsUi = true;
@@ -437,16 +517,25 @@ namespace YFMirror
                 alwaysOnTopSwitch.Checked = p.AlwaysOnTop;
                 borderlessSwitch.Checked = p.Borderless;
                 uhidKeyboardSwitch.Checked = p.UhidKeyboard;
+                uhidMouseSwitch.Checked = p.UhidMouse;
+                uhidGamepadSwitch.Checked = p.UhidGamepad;
+                powerOffOnCloseSwitch.Checked = p.PowerOffOnClose;
+                clipboardSyncSwitch.Checked = p.ClipboardSync;
+                RefreshStayAwakeHint();
+                RefreshCaptureSettingsUi();
 
                 // Tray & Automatik
                 minimizeToTraySwitch.Checked = settings.MinimizeToTray;
                 startMinimizedSwitch.Checked = settings.StartMinimized;
                 autoStartWindowsSwitch.Checked = AppSettings.IsWindowsAutoStartEnabled();
                 autoMirrorUsbSwitch.Checked = settings.AutoMirrorUsb;
+                autoConnectWifiSwitch.Checked = settings.AutoConnectWifi;
+                autoMirrorWifiSwitch.Checked = settings.AutoMirrorWifi;
 
                 // Zusammenfassung auf Geraete-Seite
                 string summary = "Standard: " + settings.DefaultProfile.SummaryText();
                 if (settings.AutoMirrorUsb) summary += " · Auto-USB an";
+                if (settings.AutoMirrorWifi) summary += " · Auto-WLAN an";
                 activeModeSummaryLabel.Text = summary;
             }
             finally

@@ -59,6 +59,10 @@ namespace YFMirror
         public bool AlwaysOnTop = false;
         public bool Borderless = false;
         public bool UhidKeyboard = false;
+        public bool UhidMouse = false;
+        public bool UhidGamepad = false;
+        public bool PowerOffOnClose = false;
+        public bool ClipboardSync = true;
 
         public MirrorProfile Clone()
         {
@@ -76,6 +80,7 @@ namespace YFMirror
                 Audio = AudioMode.Output;
                 StayAwake = true;
                 UhidKeyboard = true;
+                UhidGamepad = true;
             }
             else if (preset == "wifi")
             {
@@ -99,6 +104,10 @@ namespace YFMirror
                 AlwaysOnTop = false;
                 Borderless = false;
                 UhidKeyboard = false;
+                UhidMouse = false;
+                UhidGamepad = false;
+                PowerOffOnClose = false;
+                ClipboardSync = true;
             }
         }
 
@@ -133,6 +142,10 @@ namespace YFMirror
             else if (key == "always_on_top") AlwaysOnTop = ParseBool(val);
             else if (key == "borderless") Borderless = ParseBool(val);
             else if (key == "uhid_keyboard") UhidKeyboard = ParseBool(val);
+            else if (key == "uhid_mouse") UhidMouse = ParseBool(val);
+            else if (key == "uhid_gamepad") UhidGamepad = ParseBool(val);
+            else if (key == "power_off_on_close") PowerOffOnClose = ParseBool(val);
+            else if (key == "clipboard_sync") ClipboardSync = ParseBool(val);
         }
 
         public void WriteTo(StringBuilder sb)
@@ -161,6 +174,10 @@ namespace YFMirror
             sb.AppendLine("always_on_top=" + FormatBool(AlwaysOnTop));
             sb.AppendLine("borderless=" + FormatBool(Borderless));
             sb.AppendLine("uhid_keyboard=" + FormatBool(UhidKeyboard));
+            sb.AppendLine("uhid_mouse=" + FormatBool(UhidMouse));
+            sb.AppendLine("uhid_gamepad=" + FormatBool(UhidGamepad));
+            sb.AppendLine("power_off_on_close=" + FormatBool(PowerOffOnClose));
+            sb.AppendLine("clipboard_sync=" + FormatBool(ClipboardSync));
         }
 
         public static bool ParseBool(string val)
@@ -222,101 +239,94 @@ namespace YFMirror
 
         public string BuildScrcpyArgs(AdbDevice device)
         {
-            string safeTitle = device.DisplayName.Replace("\"", "");
-            StringBuilder sb = new StringBuilder();
-            sb.Append("-s \"").Append(device.Serial).Append("\" --window-title=\"YFMirror - ").Append(safeTitle).Append("\"");
-
-            if (StartFullscreen) sb.Append(" --fullscreen");
-            if (AlwaysOnTop) sb.Append(" --always-on-top");
-            if (Borderless) sb.Append(" --window-borderless");
-
-            if (Mode == DisplayMode.Letterbox)
-            {
-                sb.Append(" --render-fit=letterbox");
-            }
-            else if (Mode == DisplayMode.Cover)
-            {
-                sb.Append(" --render-fit=cover --no-window-aspect-ratio-lock");
-            }
-            else if (Mode == DisplayMode.Stretched)
-            {
-                sb.Append(" --render-fit=stretched --no-window-aspect-ratio-lock");
-            }
-            else
-            {
-                sb.Append(" --new-display --flex-display --keep-active");
-            }
-
+            StringBuilder sb = StartArgs(device, "YFMirror - " + device.DisplayName);
+            AppendWindowArgs(sb);
+            if (Mode == DisplayMode.VirtualDisplay) sb.Append(VirtualDisplayArgs);
+            else AppendRenderFitArgs(sb);
             if (MaxSize > 0) sb.Append(" --max-size=").Append(MaxSize);
             if (MaxFps > 0) sb.Append(" --max-fps=").Append(MaxFps);
-            if (BitrateMbps > 0) sb.Append(" --video-bit-rate=").Append(BitrateMbps).Append("M");
-            if (Codec == VideoCodec.H265) sb.Append(" --video-codec=h265");
-            else if (Codec == VideoCodec.Av1) sb.Append(" --video-codec=av1");
-
-            if (Audio == AudioMode.Off) sb.Append(" --no-audio");
-            else if (Audio == AudioMode.Duplicate) sb.Append(" --audio-source=playback --audio-dup");
-            else if (Audio == AudioMode.Mic) sb.Append(" --audio-source=mic");
-
+            AppendEncoderArgs(sb);
+            AppendAudioArgs(sb);
             if (TurnScreenOff) sb.Append(" --turn-screen-off");
-            if (StayAwake) sb.Append(" --stay-awake");
-            if (UhidKeyboard) sb.Append(" --keyboard=uhid");
-
+            AppendControlArgs(sb);
             return sb.ToString();
         }
 
         public string BuildAppLaunchArgs(AdbDevice device, string packageName, string appName, bool forceStop)
         {
-            string safeTitle = (string.IsNullOrEmpty(appName) ? packageName : appName).Replace("\"", "");
-            string safePkg = packageName.Replace("\"", "").Trim();
-            StringBuilder sb = new StringBuilder();
-            sb.Append("-s \"").Append(device.Serial).Append("\" --window-title=\"YFMirror - ").Append(safeTitle).Append("\"");
-            sb.Append(" --new-display --flex-display --keep-active");
-            sb.Append(" --start-app=\"").Append(forceStop ? "+" : "").Append(safePkg).Append("\"");
-
-            if (StartFullscreen) sb.Append(" --fullscreen");
-            if (AlwaysOnTop) sb.Append(" --always-on-top");
-            if (Borderless) sb.Append(" --window-borderless");
-
+            StringBuilder sb = StartArgs(device, "YFMirror - " + (string.IsNullOrEmpty(appName) ? packageName : appName));
+            sb.Append(VirtualDisplayArgs);
+            sb.Append(" --start-app=\"").Append(forceStop ? "+" : "").Append(packageName.Replace("\"", "").Trim()).Append("\"");
+            AppendWindowArgs(sb);
             if (MaxFps > 0) sb.Append(" --max-fps=").Append(MaxFps);
-            if (BitrateMbps > 0) sb.Append(" --video-bit-rate=").Append(BitrateMbps).Append("M");
-            if (Codec == VideoCodec.H265) sb.Append(" --video-codec=h265");
-            else if (Codec == VideoCodec.Av1) sb.Append(" --video-codec=av1");
-
-            if (Audio == AudioMode.Off) sb.Append(" --no-audio");
-            else if (Audio == AudioMode.Duplicate) sb.Append(" --audio-source=playback --audio-dup");
-            else if (Audio == AudioMode.Mic) sb.Append(" --audio-source=mic");
-
-            if (StayAwake) sb.Append(" --stay-awake");
-            if (UhidKeyboard) sb.Append(" --keyboard=uhid");
-
+            AppendEncoderArgs(sb);
+            AppendAudioArgs(sb);
+            AppendControlArgs(sb);
             return sb.ToString();
         }
 
         public string BuildCameraArgs(AdbDevice device, string facing, int cameraFps, bool includeMic)
         {
-            string safeTitle = device.DisplayName.Replace("\"", "");
-            string safeFacing = (facing == "front" || facing == "external") ? facing : "back";
-            StringBuilder sb = new StringBuilder();
-            sb.Append("-s \"").Append(device.Serial).Append("\" --window-title=\"YFMirror Kamera - ").Append(safeTitle).Append("\"");
-            sb.Append(" --video-source=camera --camera-facing=").Append(safeFacing);
-
+            StringBuilder sb = StartArgs(device, "YFMirror Kamera - " + device.DisplayName);
+            sb.Append(" --video-source=camera --camera-facing=").Append(facing == "front" || facing == "external" ? facing : "back");
             if (cameraFps > 0) sb.Append(" --camera-fps=").Append(cameraFps);
+            AppendWindowArgs(sb);
+            AppendRenderFitArgs(sb);
+            AppendEncoderArgs(sb);
+            sb.Append(includeMic ? " --audio-source=mic" : " --no-audio");
+            return sb.ToString();
+        }
+
+        // Added to any of the argument lists above.
+        public static string RecordArgs(string path)
+        {
+            return " --record=\"" + path + "\"";
+        }
+
+        private const string VirtualDisplayArgs = " --new-display --flex-display --keep-active";
+
+        private static StringBuilder StartArgs(AdbDevice device, string title)
+        {
+            return new StringBuilder("-s \"").Append(device.Serial).Append("\" --window-title=\"").Append(title.Replace("\"", "")).Append("\"");
+        }
+
+        private void AppendWindowArgs(StringBuilder sb)
+        {
             if (StartFullscreen) sb.Append(" --fullscreen");
             if (AlwaysOnTop) sb.Append(" --always-on-top");
             if (Borderless) sb.Append(" --window-borderless");
+        }
 
+        // The camera has no virtual display and fills the window instead.
+        private void AppendRenderFitArgs(StringBuilder sb)
+        {
             if (Mode == DisplayMode.Letterbox) sb.Append(" --render-fit=letterbox");
             else if (Mode == DisplayMode.Stretched) sb.Append(" --render-fit=stretched --no-window-aspect-ratio-lock");
             else sb.Append(" --render-fit=cover --no-window-aspect-ratio-lock");
+        }
 
+        private void AppendEncoderArgs(StringBuilder sb)
+        {
             if (BitrateMbps > 0) sb.Append(" --video-bit-rate=").Append(BitrateMbps).Append("M");
             if (Codec == VideoCodec.H265) sb.Append(" --video-codec=h265");
             else if (Codec == VideoCodec.Av1) sb.Append(" --video-codec=av1");
+        }
 
-            if (includeMic) sb.Append(" --audio-source=mic");
-            else sb.Append(" --no-audio");
+        private void AppendAudioArgs(StringBuilder sb)
+        {
+            if (Audio == AudioMode.Off) sb.Append(" --no-audio");
+            else if (Audio == AudioMode.Duplicate) sb.Append(" --audio-source=playback --audio-dup");
+            else if (Audio == AudioMode.Mic) sb.Append(" --audio-source=mic");
+        }
 
-            return sb.ToString();
+        private void AppendControlArgs(StringBuilder sb)
+        {
+            if (StayAwake) sb.Append(" --stay-awake");
+            if (PowerOffOnClose) sb.Append(" --power-off-on-close");
+            if (UhidKeyboard) sb.Append(" --keyboard=uhid");
+            if (UhidMouse) sb.Append(" --mouse=uhid");
+            if (UhidGamepad) sb.Append(" --gamepad=uhid");
+            if (!ClipboardSync) sb.Append(" --no-clipboard-autosync");
         }
     }
 }

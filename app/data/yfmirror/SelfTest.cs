@@ -109,11 +109,11 @@ namespace YFMirror
 
                 // 9. UI smoke test: DeviceTile construction & layout for USB and Wi-Fi devices
                 using (TileFlow testFlow = new TileFlow { Size = new Size(760, 200) })
-                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, null, false))
-                using (DeviceTile activeTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, delegate { }, true))
+                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false))
+                using (DeviceTile activeTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, delegate { }, true, delegate { }, delegate { }, true))
                 using (DeviceTile wifiTile = new DeviceTile(
                     new AdbDevice { Serial = "192.168.178.42:5555", State = "device", DisplayName = "SM T970", IsWireless = true },
-                    false, delegate { }, delegate { }, delegate { }, null, false))
+                    false, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false))
                 {
                     testFlow.Controls.Add(usbTile);
                     testFlow.Controls.Add(wifiTile);
@@ -121,7 +121,7 @@ namespace YFMirror
                     testFlow.PerformLayout();
                     if (usbTile.Width <= 0 || usbTile.Height <= 0 || wifiTile.Width <= 0 || wifiTile.Height <= 0)
                         throw new Exception("DeviceTile collapsed to zero size");
-                    if (usbTile.Controls.Count != 3 || wifiTile.Controls.Count != 3)
+                    if (usbTile.Controls.Count != 5 || wifiTile.Controls.Count != 5)
                         throw new Exception("DeviceTile missing action buttons");
                     if (activeTile.Controls[0].Text != "Beenden" || activeTile.Controls[2].Text != "Fokussieren")
                         throw new Exception("Active DeviceTile has wrong buttons");
