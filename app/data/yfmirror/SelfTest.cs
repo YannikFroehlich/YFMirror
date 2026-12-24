@@ -98,6 +98,13 @@ namespace YFMirror
             if (!timedOut || elapsed.ElapsedMilliseconds > 10000) throw new Exception("RunCapture did not end a hanging tool");
         }
 
+        private static DragDropEffects DragEffect(IDropTarget target, DataObject data)
+        {
+            DragEventArgs e = new DragEventArgs(data, 0, 0, 0, DragDropEffects.Copy | DragDropEffects.Move, DragDropEffects.None);
+            target.OnDragEnter(e);
+            return e.Effect;
+        }
+
         private static int RunSelfTest()
         {
             try
@@ -109,11 +116,11 @@ namespace YFMirror
 
                 // 9. UI smoke test: DeviceTile construction & layout for USB and Wi-Fi devices
                 using (TileFlow testFlow = new TileFlow { Size = new Size(760, 200) })
-                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false))
-                using (DeviceTile activeTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, delegate { }, true, delegate { }, delegate { }, true))
+                using (DeviceTile usbTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false, delegate { }))
+                using (DeviceTile activeTile = new DeviceTile(d, true, delegate { }, delegate { }, delegate { }, delegate { }, true, delegate { }, delegate { }, true, delegate { }))
                 using (DeviceTile wifiTile = new DeviceTile(
                     new AdbDevice { Serial = "192.168.178.42:5555", State = "device", DisplayName = "SM T970", IsWireless = true },
-                    false, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false))
+                    false, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false, delegate { }))
                 {
                     testFlow.Controls.Add(usbTile);
                     testFlow.Controls.Add(wifiTile);
@@ -121,7 +128,7 @@ namespace YFMirror
                     testFlow.PerformLayout();
                     if (usbTile.Width <= 0 || usbTile.Height <= 0 || wifiTile.Width <= 0 || wifiTile.Height <= 0)
                         throw new Exception("DeviceTile collapsed to zero size");
-                    if (usbTile.Controls.Count != 5 || wifiTile.Controls.Count != 5)
+                    if (usbTile.Controls.Count != 6 || wifiTile.Controls.Count != 6)
                         throw new Exception("DeviceTile missing action buttons");
                     if (activeTile.Controls[0].Text != "Beenden" || activeTile.Controls[2].Text != "Fokussieren")
                         throw new Exception("Active DeviceTile has wrong buttons");
@@ -129,10 +136,24 @@ namespace YFMirror
                     {
                         foreach (Control btn in tile.Controls)
                         {
+                            if (btn is AccentProgressBar) continue;
                             if (btn.Width <= 0 || btn.Height <= 0 || btn.Left < 0 || btn.Right > tile.Width)
                                 throw new Exception("DeviceTile button bounds invalid: " + btn.Text + " " + btn.Bounds);
                         }
                     }
+                }
+
+                // Dropping files on a tile: only for a ready device and while nothing is being transferred
+                string[] dropped = null;
+                DataObject files = new DataObject(DataFormats.FileDrop, new string[] { "C:\\a.apk" });
+                using (DeviceTile tile = new DeviceTile(d, false, delegate { }, delegate { }, delegate { }, null, false, delegate { }, delegate { }, false, delegate(string[] f) { dropped = f; }))
+                {
+                    if (DragEffect(tile, files) != DragDropEffects.Copy) throw new Exception("DeviceTile refuses files");
+                    if (DragEffect(tile, new DataObject("text")) != DragDropEffects.None) throw new Exception("DeviceTile accepts text");
+                    ((IDropTarget)tile).OnDragDrop(new DragEventArgs(files, 0, 0, 0, DragDropEffects.Copy, DragDropEffects.Copy));
+                    if (dropped == null || dropped.Length != 1) throw new Exception("DeviceTile lost the dropped files");
+                    tile.SetTransfer("a", 5);
+                    if (DragEffect(tile, files) != DragDropEffects.None) throw new Exception("DeviceTile accepts files during a transfer");
                 }
 
                 // 10. Session tracking: exit code and stderr of a real process, Stop(), readable messages

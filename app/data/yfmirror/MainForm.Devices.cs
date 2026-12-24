@@ -52,6 +52,10 @@ namespace YFMirror
         // Hardware keys of all devices that were ready in the last poll
         private readonly HashSet<string> knownReadyHardware = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> knownReadyUsb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // adb serial -> information for the tile; null while it is being read. Only used by the UI thread.
+        private readonly Dictionary<string, DeviceInfo> deviceInfos = new Dictionary<string, DeviceInfo>();
+        // adb serial -> running transfer of dropped files. Only used by the UI thread.
+        private readonly Dictionary<string, KeyValuePair<string, int>> transfers = new Dictionary<string, KeyValuePair<string, int>>();
         private const string AddressPlaceholder = "IP-Adresse:Port, z. B. 192.168.0.24:5555";
         private const string PairAddressPlaceholder = "Pairing IP:Port, z. B. 192.168.0.24:37123";
         private const string PairCodePlaceholder = "6-stelliger Code";
@@ -91,6 +95,7 @@ namespace YFMirror
             refreshButton = new PillButton("Aktualisieren", ButtonKind.Secondary, delegate
             {
                 shownDevicesKey = "";
+                deviceInfos.Clear();
                 PollDevicesAsync();
             });
             PillButton openDisplaySettingsButton = new PillButton("Einstellungen öffnen...", ButtonKind.Secondary, delegate
@@ -159,7 +164,7 @@ namespace YFMirror
 
             return CreatePage(
                 "Geräte",
-                "Aktuell per USB oder WLAN verfügbare Android-Geräte direkt am PC spiegeln.",
+                "Aktuell per USB oder WLAN verfügbare Android-Geräte direkt am PC spiegeln. Dateien auf eine Kachel ziehen: APKs werden installiert, alles andere landet im Ordner „Download“.",
                 updateBannerCard,
                 new Card(
                     "Verfügbare Geräte",
@@ -347,6 +352,8 @@ namespace YFMirror
                 RebuildTrayMenu();
             }
 
+            LoadDeviceInfos();
+
             if (settings.AutoMirrorUsb && newlyAttachedUsb.Count > 0)
             {
                 foreach (AdbDevice d in newlyAttachedUsb)
@@ -364,6 +371,111 @@ namespace YFMirror
                 }
             }
             AutoConnectWifiAsync();
+        }
+
+        // Reads battery, Android version and resolution once per connection. Quiet: without them, the tile just shows less.
+        private void LoadDeviceInfos()
+        {
+            HashSet<string> ready = new HashSet<string>();
+            foreach (AdbDevice d in lastDevices)
+            {
+                if (!d.IsReady) continue;
+                ready.Add(d.Serial);
+                if (deviceInfos.ContainsKey(d.Serial)) continue;
+                deviceInfos[d.Serial] = null;
+                string serial = d.Serial;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    DeviceInfo info;
+                    try
+                    {
+                        info = AdbHelpers.ParseDeviceInfo(RunAdb("-s \"" + serial + "\" shell \"" + AdbHelpers.DeviceInfoCommand + "\""));
+                    }
+                    catch (Exception ex)
+                    {
+                        sessionLog.Add("ADB", "Geräteinfos von " + serial + ": " + ex.Message);
+                        return;
+                    }
+                    SafeUiInvoke(delegate
+                    {
+                        if (!deviceInfos.ContainsKey(serial)) return;
+                        deviceInfos[serial] = info;
+                        UpdateTileState(serial);
+                    });
+                });
+            }
+            foreach (string serial in new List<string>(deviceInfos.Keys))
+            {
+                if (!ready.Contains(serial)) deviceInfos.Remove(serial);
+            }
+        }
+
+        // Shows the device information and the running transfer on the tiles of a device.
+        private void UpdateTileState(string serial)
+        {
+            foreach (Control control in deviceTiles.Controls)
+            {
+                if ((string)control.Tag == serial) ApplyTileState((DeviceTile)control, serial);
+            }
+        }
+
+        private void ApplyTileState(DeviceTile tile, string serial)
+        {
+            DeviceInfo info;
+            if (deviceInfos.TryGetValue(serial, out info) && info != null) tile.SetInfo(info.Summary);
+            KeyValuePair<string, int> transfer;
+            bool running = transfers.TryGetValue(serial, out transfer);
+            tile.SetTransfer(running ? transfer.Key : null, transfer.Value);
+        }
+
+        private void ShowTransfer(string serial, string text, int percent)
+        {
+            transfers[serial] = new KeyValuePair<string, int>(text, percent);
+            UpdateTileState(serial);
+        }
+
+        // Installs dropped APK files and copies all other files to the device, one after the other.
+        private void SendFilesAsync(AdbDevice device, string[] files)
+        {
+            string serial = device.Serial;
+            if (transfers.ContainsKey(serial)) return;
+            ShowTransfer(serial, "Übertragung startet...", 0);
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<string> done = new List<string>();
+                List<string> failed = new List<string>();
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string file = files[i];
+                    string label = (files.Length > 1 ? (i + 1) + "/" + files.Length + " " : "")
+                        + (Transfers.IsApk(file) ? "Installiere " : "Kopiere ") + Path.GetFileName(file);
+                    Action<int> show = delegate(int percent)
+                    {
+                        SafeUiInvoke(delegate { ShowTransfer(serial, percent > 0 ? percent + " % · " + label : label, percent); });
+                    };
+                    show(0);
+                    try
+                    {
+                        done.Add(Transfers.Send(ToolPath("adb"), AppDir, serial, file, show));
+                        sessionLog.Add(device.DisplayName, done[done.Count - 1]);
+                    }
+                    catch (Exception ex)
+                    {
+                        failed.Add(Path.GetFileName(file) + ": " + ex.Message);
+                        sessionLog.Add(device.DisplayName, "Übertragung fehlgeschlagen: " + failed[failed.Count - 1]);
+                    }
+                }
+
+                SafeUiInvoke(delegate
+                {
+                    transfers.Remove(serial);
+                    UpdateTileState(serial);
+                    string text = done.Count == 1 ? done[0] + "." : done.Count > 1 ? done.Count + " Dateien übertragen." : "";
+                    if (failed.Count > 0) text = (text + " Fehlgeschlagen: " + string.Join(" – ", failed.ToArray())).Trim();
+                    ShowCaptureStatus(device.DisplayName + ": " + text, failed.Count > 0 ? Theme.Danger : Theme.Success, null);
+                });
+            });
         }
 
         // Connects recently used Wi-Fi devices again. Quiet: an unreachable device is not an error here.
@@ -431,7 +543,10 @@ namespace YFMirror
                     mirroring,
                     delegate { TakeScreenshotAsync(captured); },
                     delegate { StartMirror(captured, true); },
-                    recording);
+                    recording,
+                    delegate(string[] files) { SendFilesAsync(captured, files); });
+                tile.Tag = captured.Serial;
+                ApplyTileState(tile, captured.Serial);
                 tiles.Add(tile);
             }
             deviceTiles.Visible = devices.Count > 0;

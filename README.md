@@ -20,7 +20,10 @@ YFMirror [here][issues], not to the scrcpy project.
 ## Differences from scrcpy
 
 Interface (Windows):
- - device list with one-click mirroring, updated automatically
+ - device list with one-click mirroring, updated automatically; shows battery,
+   Android version and resolution
+ - drop files on a device: APK files are installed, all others are copied to the
+   `Download` folder (existing files are kept)
  - connection via Wi-Fi: switch a USB device with one click, enter an address,
    pair with a code (Android 11+, connects automatically afterwards) or search
    the network

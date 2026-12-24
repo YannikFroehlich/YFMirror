@@ -44,8 +44,42 @@ namespace YFMirror
         }
     }
 
+    internal sealed class ToolResult
+    {
+        public int ExitCode;
+        public string Stdout;
+        public string Stderr;
+    }
+
+    // Read once when a device appears; an empty or -1 value is unknown.
+    internal sealed class DeviceInfo
+    {
+        public string AndroidVersion = "";
+        public string Resolution = "";
+        public int BatteryPercent = -1;
+        public bool Charging;
+
+        public string Summary
+        {
+            get
+            {
+                List<string> parts = new List<string>();
+                if (BatteryPercent >= 0) parts.Add("Akku " + BatteryPercent + " %" + (Charging ? " (lädt)" : ""));
+                if (AndroidVersion.Length > 0) parts.Add("Android " + AndroidVersion);
+                if (Resolution.Length > 0) parts.Add(Resolution);
+                return string.Join(" · ", parts.ToArray());
+            }
+        }
+    }
+
     internal static class AdbHelpers
     {
+        // Prints everything ParseDeviceInfo() needs. "wm size" and "dumpsys battery" name their values themselves.
+        public const string DeviceInfoCommand = "echo android: $(getprop ro.build.version.release); wm size; dumpsys battery";
+
+        private static readonly Regex AndroidVersionRegex = new Regex(@"^android: (\S+)\s*$", RegexOptions.Multiline);
+        private static readonly Regex ResolutionRegex = new Regex(@"^(Physical|Override) size: (\d+)x(\d+)\s*$", RegexOptions.Multiline);
+        private static readonly Regex BatteryRegex = new Regex(@"^\s*(present|level|scale|status): (\S+)\s*$", RegexOptions.Multiline);
         private static readonly Regex DeviceLine = new Regex(@"^(\S+)\s+(device|unauthorized|authorizing|offline)\b(.*)$");
         private static readonly Regex ModelRegex = new Regex(@"model:(\S+)");
         private static readonly Regex MdnsSerialRegex = new Regex(@"^adb-(.+)-[^-.]+\._adb-tls-connect\b");
@@ -59,6 +93,14 @@ namespace YFMirror
         // Runs a command line tool and returns stdout, or stderr if stdout is empty.
         // Throws TimeoutException (and ends the tool) if it does not finish in time.
         public static string RunCapture(string exe, string args, string workingDirectory, int timeoutMs)
+        {
+            ToolResult result = RunTool(exe, args, workingDirectory, timeoutMs, null);
+            return result.Stdout.Trim().Length == 0 ? result.Stderr : result.Stdout;
+        }
+
+        // Runs a command line tool. onTick is called about four times per second while it runs; when it returns true,
+        // the tool has made progress and the time limit starts again.
+        public static ToolResult RunTool(string exe, string args, string workingDirectory, int timeoutMs, Func<Process, bool> onTick)
         {
             StringBuilder stdout = new StringBuilder();
             StringBuilder stderr = new StringBuilder();
@@ -98,7 +140,14 @@ namespace YFMirror
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
 
-                if (!p.WaitForExit(timeoutMs))
+                bool exited = onTick == null && p.WaitForExit(timeoutMs);
+                Stopwatch idle = Stopwatch.StartNew();
+                while (onTick != null && !exited && idle.ElapsedMilliseconds < timeoutMs)
+                {
+                    exited = p.WaitForExit(250);
+                    if (!exited && onTick(p)) idle.Restart();
+                }
+                if (!exited)
                 {
                     try
                     {
@@ -122,9 +171,39 @@ namespace YFMirror
                     {
                         Monitor.Wait(gate, 100);
                     }
-                    return stdout.ToString().Trim().Length == 0 ? stderr.ToString() : stdout.ToString();
+                    return new ToolResult { ExitCode = p.ExitCode, Stdout = stdout.ToString(), Stderr = stderr.ToString() };
                 }
             }
+        }
+
+        // Parses the output of DeviceInfoCommand. Missing parts (e.g. a TV without battery) stay unknown.
+        public static DeviceInfo ParseDeviceInfo(string output)
+        {
+            DeviceInfo info = new DeviceInfo();
+            output = output ?? "";
+            Match android = AndroidVersionRegex.Match(output);
+            if (android.Success) info.AndroidVersion = android.Groups[1].Value;
+            // "Override" comes last and is the resolution in use
+            foreach (Match m in ResolutionRegex.Matches(output))
+            {
+                info.Resolution = m.Groups[2].Value + " × " + m.Groups[3].Value;
+            }
+
+            // Some vendors add more blocks with the same names: the first value counts.
+            Dictionary<string, string> battery = new Dictionary<string, string>();
+            foreach (Match m in BatteryRegex.Matches(output))
+            {
+                if (!battery.ContainsKey(m.Groups[1].Value)) battery[m.Groups[1].Value] = m.Groups[2].Value;
+            }
+            string value;
+            int level, scale;
+            if (battery.TryGetValue("present", out value) && value == "false") return info;
+            if (!battery.TryGetValue("level", out value) || !int.TryParse(value, out level) || level < 0) return info;
+            if (!battery.TryGetValue("scale", out value) || !int.TryParse(value, out scale) || scale <= 0) scale = 100;
+            info.BatteryPercent = Math.Min(100, (int)(level * 100L / scale));
+            // BatteryManager.BATTERY_STATUS_CHARGING
+            info.Charging = battery.TryGetValue("status", out value) && value == "2";
+            return info;
         }
 
         // Parses the output of "adb devices -l".
