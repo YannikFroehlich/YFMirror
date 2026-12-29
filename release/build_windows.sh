@@ -67,13 +67,8 @@ ninja -C "$WINXX_BUILD_DIR"
 mkdir -p "$WINXX_BUILD_DIR/dist"
 cp "$WINXX_BUILD_DIR"/app/scrcpy.exe "$WINXX_BUILD_DIR/dist/"
 cp app/data/scrcpy-noconsole.vbs "$WINXX_BUILD_DIR/dist/"
-cat > "$WINXX_BUILD_DIR/yfmirror-version.cs" <<EOF
-[assembly: System.Reflection.AssemblyInformationalVersion("$VERSION")]
-EOF
-mcs -target:winexe -win32icon:app/data/icon.ico \
-    -r:System.Windows.Forms.dll -r:System.Drawing.dll \
-    -out:"$WINXX_BUILD_DIR/dist/YFMirror.exe" \
-    app/data/yfmirror/*.cs "$WINXX_BUILD_DIR/yfmirror-version.cs"
+# Built and tested on Windows by release/test_gui.ps1
+cp "$WORK_DIR/test-gui/YFMirror.exe" "$WINXX_BUILD_DIR/dist/"
 cp app/data/scrcpy.png "$WINXX_BUILD_DIR/dist/"
 cp app/data/disconnected.png "$WINXX_BUILD_DIR/dist/"
 cp app/data/open_a_terminal_here.bat "$WINXX_BUILD_DIR/dist/"

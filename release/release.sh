@@ -1,4 +1,6 @@
 #!/bin/bash
+# Run release/test_gui.ps1 on Windows first (with the same VERSION), it builds
+# release/work/test-gui/YFMirror.exe.
 # To customize the version name:
 #     VERSION=myversion ./release.sh
 set -e

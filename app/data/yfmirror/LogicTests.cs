@@ -18,7 +18,7 @@ using Microsoft.Win32;
 namespace YFMirror
 {
     // Platform-independent checks for settings, profiles, parsers and the updater.
-    // Run by the in-app --selftest and, under Mono, by app/data/yfmirror/tests/TestRunner.cs in CI.
+    // Run by the in-app --selftest and by app/data/yfmirror/tests/TestRunner.cs, see release/test_gui.ps1.
     // Throws on the first failure.
     internal static class LogicTests
     {

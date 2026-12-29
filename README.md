@@ -128,12 +128,12 @@ which can also be used directly from the command line:
 
 | Part                     | Location                | Tests
 | ------------------------ | ----------------------- | ----------------------------
-| Interface (C#, WinForms) | `app/data/yfmirror`     | `release/test_gui.ps1` (Windows), `release/test_gui.sh` (Mono)
+| Interface (C#, WinForms) | `app/data/yfmirror`     | `release/test_gui.ps1` (Windows)
 | Client (C, SDL3)         | `app/src`               | `release/test_client.sh`
 | Server (Java)            | `server`                | `release/test_server.sh`
 
-The interface must compile both with the C# 5 compiler of the .NET Framework and
-with Mono, which builds the releases. Pushing a tag `v*` builds and publishes a
+The interface must compile with the C# 5 compiler of the .NET Framework, which
+also builds the releases (not Mono, its build can crash on Windows). Pushing a tag `v*` builds and publishes a
 release.
 
 See also the scrcpy pages about [building](doc/build.md) and
