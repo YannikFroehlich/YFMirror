@@ -34,7 +34,7 @@ namespace YFMirror
     {
         public const string PrimaryRepo = "YannikFroehlich/YFMirror";
         public const string FallbackRepo = "YannikFroehlich/scrcpy";
-        // Shown by local builds; release builds get their version from release/build_windows.sh.
+        // Shown by local builds; release builds get their version from release/test_gui.ps1.
         private const string DevVersion = "0.0-dev";
 
         private static readonly Regex TagRegex = new Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");

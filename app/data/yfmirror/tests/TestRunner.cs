@@ -1,5 +1,5 @@
-// Console entry point for the YFMirror logic tests (no UI, no Windows needed).
-// Build with all files of app/data/yfmirror and run, see release/test_gui.sh.
+// Console entry point for the YFMirror logic tests (no UI).
+// Build with all files of app/data/yfmirror and run, see release/test_gui.ps1.
 
 using System;
 

@@ -3,15 +3,14 @@
 // supports per-device profiles, video/audio/comfort settings, system tray + auto-mirror on USB,
 // wireless ADB connect, and GitHub Releases update checking.
 //
-// Must stay compatible with C# 5 and .NET Framework 4.0 APIs so it compiles with both
-// Mono mcs (Linux CI) and Windows csc.exe without bundling a runtime.
-// mcs also knows TrimStart()/TrimEnd() and Trim*/Split(char), which .NET Framework lacks: they compile but
-// throw MissingMethodException on Windows. Pass a char[] (or (char[])null for whitespace) instead.
+// Must stay compatible with C# 5 and .NET Framework 4.0 APIs so it compiles with the csc.exe that ships with
+// Windows. Do not build it with Mono: it binds to types and overloads the .NET Framework does not have
+// (Queue<T> in mscorlib, TrimEnd(char)), and the exe crashes on Windows.
 //
-// Build: mcs (or csc) -target:winexe -win32icon:app/data/icon.ico
+// Build: csc -target:winexe -win32icon:app/data/icon.ico
 //        -r:System.Windows.Forms.dll -r:System.Drawing.dll
 //        -out:YFMirror.exe app/data/yfmirror/*.cs [version.cs]
-// Tests: release/test_gui.sh (logic tests under Mono), YFMirror.exe --selftest (incl. UI, Windows only)
+// Tests: release/test_gui.ps1 (logic tests and YFMirror.exe --selftest)
 //
 // Files: Program.cs (entry point, single instance), MainForm.cs (window, tray), MainForm.*.cs (one file per page),
 // SelfTest.cs (--selftest), LogicTests.cs, Theme.cs, Controls.cs, Profiles.cs,

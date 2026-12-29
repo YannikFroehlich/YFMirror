@@ -121,7 +121,27 @@ jobs:
           name: build-linux-x86_64-intermediate
           path: release/work/build-linux-x86_64/dist-tar/
 
+  # The interface is built on Windows: Mono emits references that do not exist
+  # in the .NET Framework, so its YFMirror.exe can crash on start (MIRROR-16)
+  build-gui:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Build, run logic tests and self-test
+        run: release/test_gui.ps1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-gui
+          path: release/work/test-gui/YFMirror.exe
+          if-no-files-found: error
+
   build-win32:
+    needs: build-gui
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -131,8 +151,13 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y meson ninja-build nasm \
-             mingw-w64 mingw-w64-tools libz-mingw-w64-dev \
-             mono-mcs libmono-system-windows-forms4.0-cil
+             mingw-w64 mingw-w64-tools libz-mingw-w64-dev
+
+      - name: Download YFMirror.exe
+        uses: actions/download-artifact@v8
+        with:
+          name: build-gui
+          path: release/work/test-gui/
 
       - name: Build
         run: release/build_windows.sh 32
@@ -152,6 +177,7 @@ jobs:
           path: release/work/build-win32/dist-tar/
 
   build-win64:
+    needs: build-gui
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -161,11 +187,13 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y meson ninja-build nasm \
-             mingw-w64 mingw-w64-tools libz-mingw-w64-dev \
-             mono-mcs mono-runtime libmono-system-windows-forms4.0-cil
+             mingw-w64 mingw-w64-tools libz-mingw-w64-dev
 
-      - name: Test YFMirror GUI logic
-        run: release/test_gui.sh
+      - name: Download YFMirror.exe
+        uses: actions/download-artifact@v8
+        with:
+          name: build-gui
+          path: release/work/test-gui/
 
       - name: Build
         run: release/build_windows.sh 64
